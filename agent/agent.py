@@ -70,7 +70,13 @@ def git_status(root: str) -> dict | None:
         return None
     branch = git(path, "branch", "--show-current") or "HEAD"
     dirty = bool(git(path, "status", "--porcelain"))
-    subject, _, commit_date = git(path, "log", "-1", "--format=%s|%cI").partition("|")
+    subject, commit_date = "", ""
+    try:
+        subject, _, commit_date = git(
+            path, "log", "-1", "--format=%s|%cI"
+        ).partition("|")
+    except Exception:
+        pass  # repository without commits yet
     return {
         "kind": "git-status",
         "path": str(path),
