@@ -11,3 +11,5 @@ TODO.md
 .opencode/
 *.swp
 .gemini/
+__pycache__/
+*.pyc
