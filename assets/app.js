@@ -192,6 +192,15 @@ function selectMachine(id) {
   renderMap();
   $('#mapMachine').focus();
 }
+function agentTag(c, inUse) {
+  if (c.last_seen_at) {
+    const seen = new Date(String(c.last_seen_at).replace(' ', 'T') + 'Z').getTime();
+    const fresh = Number.isFinite(seen) && Date.now() - seen < 86400000;
+    return {stale: !fresh, text: 'agent · ' + relTime(c.last_seen_at)};
+  }
+  if (+c.has_agent) return {stale: true, text: 'agent in attesa'};
+  return {stale: !inUse, text: inUse ? 'in uso' : 'libero'};
+}
 function renderComputers(host, selected = 0) {
   const visible = computers.filter(c => !selected || +c.id === selected);
   const moorings = c => projects.flatMap(p => (p.locations || [])
@@ -200,9 +209,9 @@ function renderComputers(host, selected = 0) {
     (visible.length
       ? '<div class="computers-grid">' + visible.map(c => {
           const m = moorings(c);
-          return `<article class="computer-card"><span class="port-tag ${m.length ? '' : 'stale'}">${m.length ? 'in uso' : 'libero'}</span>
+          const ag = agentTag(c, m.length);
+          return `<article class="computer-card"><span class="port-tag${ag.stale ? ' stale' : ''}">${ag.text}</span>
             <h3>${esc(c.name)}</h3>
-            ${c.last_seen_at ? `<p class="sub">Agent visto ${esc(relTime(c.last_seen_at))}</p>` : ''}
             ${m.length ? '<ul class="port-ormeggi">' + m.map(({p, l}) => `<li><button type="button" class="port-link" onclick="detail(${p.id})">${esc(p.name)}</button><span class="mono">${esc(l.folder)}</span></li>`).join('') + '</ul>'
                        : '<p>Nessun progetto associato.</p>'}
             <div class="port-actions"><button type="button" class="secondary" onclick="moorToPort(${c.id})">Associa progetto</button><button type="button" class="secondary" onclick="installAgent(${c.id})">Installa agent</button><button type="button" class="port-remove" aria-label="Rimuovi ${esc(c.name)}" onclick="removeComputer(${c.id})">×</button></div>
