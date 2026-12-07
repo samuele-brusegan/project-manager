@@ -202,9 +202,10 @@ function renderComputers(host, selected = 0) {
           const m = moorings(c);
           return `<article class="computer-card"><span class="port-tag ${m.length ? '' : 'stale'}">${m.length ? 'in uso' : 'libero'}</span>
             <h3>${esc(c.name)}</h3>
+            ${c.last_seen_at ? `<p class="sub">Agent visto ${esc(relTime(c.last_seen_at))}</p>` : ''}
             ${m.length ? '<ul class="port-ormeggi">' + m.map(({p, l}) => `<li><button type="button" class="port-link" onclick="detail(${p.id})">${esc(p.name)}</button><span class="mono">${esc(l.folder)}</span></li>`).join('') + '</ul>'
                        : '<p>Nessun progetto associato.</p>'}
-            <div class="port-actions"><button type="button" class="secondary" onclick="moorToPort(${c.id})">Associa progetto</button><button type="button" class="port-remove" aria-label="Rimuovi ${esc(c.name)}" onclick="removeComputer(${c.id})">×</button></div>
+            <div class="port-actions"><button type="button" class="secondary" onclick="moorToPort(${c.id})">Associa progetto</button><button type="button" class="secondary" onclick="installAgent(${c.id})">Installa agent</button><button type="button" class="port-remove" aria-label="Rimuovi ${esc(c.name)}" onclick="removeComputer(${c.id})">×</button></div>
           </article>`;
         }).join('') + '</div>'
       : '<div class="empty"><svg class="empty-mark" viewBox="0 0 48 48"><rect x="6" y="14" width="36" height="20" rx="2"/><path d="M14 40h20M24 34v6"/></svg><h3>Nessun computer registrato</h3><p>Una macchina è un PC o server dove vivono i tuoi progetti. Registrala, poi associ i percorsi locali.</p><button type="button" class="primary" onclick="addComputer()">＋ Registra la prima macchina</button></div>');
@@ -345,6 +346,27 @@ async function addComputer() {
   if (!v) return;
   try { await api('computer', {name: typeof v === 'string' ? v : v.name}); await load(); notice('Computer registrato'); }
   catch(e) { notice(e.message, true); }
+}
+async function installAgent(cid) {
+  const c = computers.find(x => +x.id === +cid);
+  if (!c) return;
+  try {
+    const t = await api('agent-token-create', {computer_id: c.id});
+    const roots = [...new Set(projects.flatMap(p => (p.locations || [])
+      .filter(l => +l.computer_id === +c.id).map(l => l.folder)))];
+    const hub = location.origin + location.pathname;
+    const cmd = 'curl -fsSL "' + hub + '?api=agent-install" | HUB_URL="' + hub + '" HUB_TOKEN="' + t.token + '"' +
+      (roots.length ? ' HUB_ROOTS="' + roots.join(',') + '"' : '') + ' sh';
+    try {
+      await navigator.clipboard.writeText(cmd);
+      notice('Comando di installazione copiato — incollalo nel terminale di ' + c.name);
+    } catch(e) {
+      await uiPrompt({title:'Installa agent · ' + c.name,
+        message:'Sul computer ' + c.name + ' esegui questo comando una tantum (richiede curl e python3):',
+        fields:[{name:'cmd', label:'Comando', value:cmd, readonly:true}],
+        confirm:'Ho copiato'});
+    }
+  } catch(e) { notice(e.message, true); }
 }
 async function removeComputer(id) {
   if (!await uiConfirm({title:'Rimuovere computer?', message:'Le associazioni collegate saranno eliminate. L’azione non può essere annullata.', confirm:'Rimuovi', danger:true})) return;
@@ -488,6 +510,7 @@ function uiDialog({title, message, fields = [], confirm = 'Conferma', cancel = '
       input.name = f.name;
       if (f.type !== 'select') input.type = f.type || 'text';
       input.placeholder = f.placeholder || ''; input.value = f.value || ''; input.required = !!f.required;
+      if (f.readonly) input.readOnly = true;
       if (f.options) f.options.forEach(o => { const op = document.createElement('option'); op.value = o[0]; op.textContent = o[1]; input.append(op); });
       if (f.value != null) input.value = f.value;
       label.append(input); box.append(label); controls.push(input);

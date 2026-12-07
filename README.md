@@ -50,6 +50,10 @@ docker compose up -d --force-recreate app
 
 Nell’app salvare i percorsi reali dell’host, ad esempio `/home/samuele/development/mio-progetto`. Il servizio non usa il socket Docker e non permette comandi Git arbitrari.
 
+## Agent sulle macchine
+
+Ogti computer registrato può ospitare un piccolo agent che invia snapshot di stato (git, heartbeat) con un semplice `POST /api/agent-report` autenticato da token revocabile. Nella vista Mappa, la scheda di un computer ha il pulsante **Installa agent**: un click genera il token e copia negli appunti un comando `curl … | sh` da incollare nel terminale della macchina remota. L'installer (`agent/install.sh`, servito da `?api=agent-install`) scarica `agent/agent.py` (servito da `?api=agent-source`), scrive la configurazione in `~/.local/share/project-hub-agent/config.env` e, se disponibile, aggiunge un cron ogni 15 minuti. Le cartelle dei progetti associate al computer vengono precompilate in `HUB_ROOTS`. Ogni report aggiorna `computers.last_seen_at`, mostrato in UI come "Agent visto …".
+
 ## Funzioni
 - autenticazione multi-utente con password cifrate e sessioni;
 - progetti, task e posizioni locali isolati per utente;

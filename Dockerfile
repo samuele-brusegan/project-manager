@@ -18,6 +18,7 @@ WORKDIR /var/www/html
 
 COPY index.php ./
 COPY assets ./assets
+COPY agent ./agent
 COPY docker-entrypoint.sh /usr/local/bin/project-hub-entrypoint
 COPY docker/php.ini /usr/local/etc/php/conf.d/project-hub.ini
 COPY docker/security.conf /etc/apache2/conf-available/project-hub-security.conf

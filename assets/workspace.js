@@ -105,21 +105,23 @@ function render() {
   const matches = p => [p.name, p.description, p.repo_url, ...(p.locations || []).flatMap(l => [l.computer,l.folder]), ...(p.tasks || []).map(t => t.title)]
     .some(value => String(value ?? '').toLocaleLowerCase().includes(query));
   const list = projects.filter(p => matches(p) && (view !== 'projects' || state === 'all' || p.status === state));
-  const title = {overview:'Spazio di lavoro',projects:'Progetti',map:'Mappa'}[view];
+  const title = {overview:'Spazio di lavoro',projects:'Progetti',map:'Mappa',agents:'Agent'}[view];
   $('#pageTitle').textContent = title;
   $('#greeting').textContent = title;
   $('#fleetLine').textContent = {
     overview:'Scadenze, attività e progetti da riprendere.',
     projects:'Cerca per nome, task, repository o percorso.',
-    map:'Esplora le associazioni tra progetti e macchine.'
+    map:'Esplora le associazioni tra progetti e macchine.',
+    agents:'Macchine registrate e stato dei loro agent.'
   }[view];
   $('#navCount').textContent = projects.length;
-  $('.section-head').hidden = view === 'map';
+  $('.section-head').hidden = view === 'map' || view === 'agents';
   $('.filters').hidden = view !== 'projects';
   $('#projectSort').hidden = view !== 'projects';
   $('#quickTaskBtn').hidden = view !== 'overview';
-  $('.home-actions').hidden = view === 'map';
+  $('.home-actions').hidden = view === 'map' || view === 'agents';
   if (view === 'map') { renderMap(); return; }
+  if (view === 'agents') { renderComputers(host, 0); return; }
   if (view === 'overview') {
     const tasks = projects.flatMap(p => (p.tasks || []).map(t => ({...t, project:p})));
     renderHome(host, tasks, new Set(list.map(p => p.id)), prefs);
