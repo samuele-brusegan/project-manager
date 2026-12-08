@@ -6,7 +6,8 @@ const hubIcons = {
   machine:'<rect x="2" y="2" width="12" height="9" rx="2"/><path d="M5 14h6M8 11v3"/>',
   people:'<circle cx="6" cy="5" r="2"/><path d="M2 13v-1a4 4 0 0 1 8 0v1m1-10a2 2 0 0 1 0 4m1 2a4 4 0 0 1 2 4"/>',
   edit:'<path d="m3 11 8-8 2 2-8 8H3zM9 5l2 2"/>',
-  clock:'<circle cx="8" cy="8" r="6"/><path d="M8 5v3l2 1"/>'
+  clock:'<circle cx="8" cy="8" r="6"/><path d="M8 5v3l2 1"/>',
+  git:'<circle cx="4.5" cy="4" r="2"/><circle cx="4.5" cy="12" r="2"/><circle cx="11.5" cy="5.5" r="2"/><path d="M4.5 6v4M11.5 7.5c0 2.5-3.5 2.5-5.2 3.7"/>'
 };
 function hubIcon(name) {
   return '<svg viewBox="0 0 16 16" aria-hidden="true">' + hubIcons[name] + '</svg>';

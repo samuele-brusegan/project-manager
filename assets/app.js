@@ -246,15 +246,37 @@ function agentReportFor(l, kind) {
   const norm = p => String(p || '').replace(/\/+$/, '');
   return agentState.find(x => +x.computer_id === +l.computer_id && x.kind === (kind || 'git-status') && norm(x.path) === norm(l.folder));
 }
-function agentLine(l) {
-  const r = agentReportFor(l);
-  if (r && r.data) {
-    const d = r.data;
-    return `<small class="agent-line">agent: <b>${esc(d.branch || '—')}</b>${d.dirty ? ' · sporco' : ''}${d.last_commit ? ' · ' + esc(d.last_commit) : ''} · visto ${esc(relTime(r.received_at || r.observed_at))}</small>`;
-  }
+function repoCard(l, pid, canEdit) {
+  const rep = agentReportFor(l, 'git-status');
+  const d = rep && rep.data ? rep.data : null;
   const c = computers.find(x => +x.id === +l.computer_id);
-  if (c && +c.has_agent) return '<small class="agent-line muted">agent: nessun report per questo percorso</small>';
-  return '';
+  const hasAgent = c && +c.has_agent;
+  let meta = '';
+  if (d) {
+    const ahead = +d.ahead || 0, behind = +d.behind || 0;
+    const staged = +d.staged || 0, unstaged = +d.unstaged || 0, untracked = +d.untracked || 0;
+    meta = '<div class="repo-meta">' +
+      (d.branch ? `<span class="git-badge branch">${esc(d.branch)}</span>` : '') +
+      (d.upstream
+        ? (ahead + behind > 0
+          ? `<span class="git-badge sync" title="${ahead} commit in più · ${behind} commit indietro rispetto a ${esc(d.upstream)}">↑${ahead} ↓${behind}</span>`
+          : '<span class="git-badge ok">allineato</span>')
+        : '') +
+      `<span class="git-badge ${staged ? 'warn' : 'muted'}" title="File in staging">staging ${staged}</span>` +
+      (unstaged ? `<span class="git-badge warn">modifiche ${unstaged}</span>` : '') +
+      (untracked ? `<span class="git-badge warn">nuovi ${untracked}</span>` : '') +
+      (!d.dirty ? '<span class="git-badge ok">pulito</span>'
+        : (!staged && !unstaged && !untracked ? '<span class="git-badge warn">sporco</span>' : '')) +
+      '</div><div class="repo-foot">' +
+      (d.last_commit ? `<span class="git-commit" title="${esc(d.last_commit)}">${d.last_hash ? '<code>' + esc(d.last_hash) + '</code> ' : ''}${esc(d.last_commit)}${d.commit_date ? ' · ' + esc(fmtDate(d.commit_date)) : ''}</span>` : '') +
+      `<small class="repo-seen">visto ${esc(relTime(rep.received_at || rep.observed_at))}</small>` +
+      '</div>';
+  } else if (hasAgent) {
+    meta = '<div class="repo-meta"><small class="agent-line muted">agent installato: nessun report per questo percorso</small></div>';
+  }
+  return `<div class="repo-card"><div class="repo-card-top"><div class="repo-card-id"><b>${esc(l.computer || 'Porto')}</b>${meta}</div>` +
+    (canEdit ? `<span class="repo-card-actions"><button type="button" aria-label="Modifica percorso" onclick="editLocation(${l.id},${pid})">✎</button><button type="button" aria-label="Rimuovi percorso" onclick="removeLocation(${l.id},${pid})">×</button></span>` : '') +
+    `</div><div class="mono repo-path">${esc(l.folder)}</div></div>`;
 }
 function detail(id) {
   $('#accountPage').classList.remove('open');
@@ -269,22 +291,22 @@ function detail(id) {
     <div class="detail-head"><div><h1>${esc(p.name)}</h1></div>${canEdit ? `<div class="detail-actions">${p.member_role === 'owner' ? `<button type="button" class="secondary" onclick="shareProject(${p.id})">Condividi</button>` : ''}<button type="button" class="secondary" onclick="editProject(${p.id})">Modifica progetto</button>${p.member_role === 'owner' ? `<button type="button" class="danger" onclick="deleteProject(${p.id})">Elimina</button>` : ''}</div>` : ''}</div>
     <div class="detail-route">${stampFor(p)}<span class="detail-role">${({owner:'Proprietario',editor:'Editor',viewer:'Visualizzatore'})[p.member_role] || ''}</span></div>
     ${p.description ? `<p class="detail-desc">${esc(p.description)}</p>` : ''}
-    <div class="project-layout"><div class="detail-section detail-tasks"><h3>Task · ${tasks.filter(t => !+t.done).length} da completare</h3>
-      ${canEdit ? `<div class="add-line quick-task"><input id="newTask" placeholder="Scrivi un nuovo task…" aria-label="Nuovo task"><select id="newTaskPriority" aria-label="Priorità"><option value="medium">Media</option><option value="high">Alta</option><option value="low">Bassa</option></select><input id="newTaskDue" type="date" aria-label="Scadenza"><button type="button" onclick="addTask(${p.id})">Aggiungi</button></div>` : ''}
-      ${[...tasks].sort((a,b) => +a.done - +b.done || (a.due_date || '9999').localeCompare(b.due_date || '9999')).map(t => taskRow(t, p.id)).join('') || '<p class="sub">Nessun task. Aggiungine uno per iniziare.</p>'}</div>
-    <div class="project-resources"><div class="detail-section"><h3>Percorsi e repository</h3>
-      ${locations.map(l => `<div class="location"><span><b>${esc(l.computer || 'Porto')}</b>${agentLine(l)}</span><span class="mono">${esc(l.folder)}</span><span>${canEdit ? `<button type="button" aria-label="Modifica percorso" onclick="editLocation(${l.id},${p.id})">✎</button><button type="button" aria-label="Rimuovi percorso" onclick="removeLocation(${l.id},${p.id})">×</button>` : ''}</span></div>`).join('') || '<p class="sub">Nessun percorso locale associato.</p>'}
+    <div class="project-layout"><div class="project-repos"><div class="detail-section repo-section"><h3>${hubIcon('git')} Percorsi e repository</h3>
+      ${locations.map(l => repoCard(l, p.id, canEdit)).join('') || '<p class="sub">Nessun percorso locale associato.</p>'}
       ${reveal('＋ Associa un percorso', `<select id="locationComputer" aria-label="Macchina">${computers.map(c => `<option value="${c.id}">${esc(c.name)}</option>`).join('')}</select><input id="newFolder" placeholder="/percorso/della/repo"><button type="button" aria-label="Aggiungi percorso" onclick="addLocation(${p.id})">＋</button>`)}
       ${canEdit && !computers.length ? `<button type="button" class="text-button" onclick="addComputer()">Registra prima una macchina →</button>` : ''}
       ${p.repo_url || locations.length ? `<div class="detail-repo">${p.repo_url ? `<a class="link" target="_blank" rel="noopener" href="${esc(safeUrl(p.repo_url))}">${esc(p.repo_url)}</a>` : ''}
         <p class="sub">Ultimo commit: <b>${esc(p.last_commit) || 'non indicato'}</b>${p.commit_date ? ' · ' + esc(fmtDate(p.commit_date)) : ''}${p.default_branch ? ' · <span class="mono">' + esc(p.default_branch) + '</span>' : ''}</p>
-        ${canEdit ? `<button type="button" class="secondary" onclick="syncGit(${p.id})">Aggiorna da repository</button> <button type="button" class="secondary" onclick="showTree(${p.id})">Git tree</button>` : ''}</div>` : ''}</div>
+        ${canEdit ? `<button type="button" class="secondary" onclick="syncGit(${p.id})">Aggiorna da repository</button> <button type="button" class="secondary" onclick="showTree(${p.id})">Git tree</button>` : ''}</div>` : ''}</div></div>
+    <div class="project-side"><div class="detail-section detail-tasks"><h3>Task · ${tasks.filter(t => !+t.done).length} da completare</h3>
+      ${canEdit ? `<div class="add-line quick-task"><input id="newTask" placeholder="Scrivi un nuovo task…" aria-label="Nuovo task"><select id="newTaskPriority" aria-label="Priorità"><option value="medium">Media</option><option value="high">Alta</option><option value="low">Bassa</option></select><input id="newTaskDue" type="date" aria-label="Scadenza"><button type="button" onclick="addTask(${p.id})">Aggiungi</button></div>` : ''}
+      ${[...tasks].sort((a,b) => +a.done - +b.done || (a.due_date || '9999').localeCompare(b.due_date || '9999')).map(t => taskRow(t, p.id)).join('') || '<p class="sub">Nessun task. Aggiungine uno per iniziare.</p>'}</div>
     <div class="detail-section"><h3>Collegamenti</h3>
       ${projectLinkRows(p) || '<p class="sub">Nessun collegamento registrato.</p>'}
       ${reveal('＋ Aggiungi collegamento', `<input id="newLinkLabel" placeholder="Nome (es. Documentazione)"><input id="newLinkUrl" type="url" placeholder="https://..."><button type="button" aria-label="Aggiungi link" onclick="addProjectLink(${p.id})">＋</button>`)}</div>
     <div class="detail-section"><h3>Documentazione</h3><div id="docList"><p class="sub">Caricamento…</p></div>
       <button type="button" class="text-button" onclick="openProjectDocs(${p.id})">Tutti i documenti →</button>
-      ${canEdit ? `<button type="button" class="secondary" onclick="newProjectDoc(${p.id})">${hubIcon('plus')} Nuovo documento</button>` : ''}</div>
+      ${canEdit ? `<button type="button" class="doc-add" onclick="newProjectDoc(${p.id})">${hubIcon('plus')} Nuovo documento</button>` : ''}</div>
     <section class="detail-section"><h3>${hubIcon('people')} Collaboratori</h3><div id="projectMembers" aria-live="polite">Caricamento…</div></section>
     </div></div>`;
   loadMembers(p);

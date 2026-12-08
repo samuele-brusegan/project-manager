@@ -436,7 +436,7 @@
             '<h1>Documentazione</h1>' +
             '<p class="sub">' + esc(p ? p.name : '') + ' · documenti markdown versionati</p>' +
             '<div id="docRows" class="doc-rows"><p class="sub">Caricamento…</p></div>' +
-            (canEdit ? '<button type="button" class="secondary" id="docNewBtn">' + hubIcon('plus') + ' Nuovo documento</button>' : '');
+            (canEdit ? '<button type="button" class="doc-new" id="docNewBtn"><span class="doc-new-icon">' + hubIcon('plus') + '</span><span class="doc-new-text"><b>Nuovo documento</b><small>Markdown versionato · autosalvataggio</small></span></button>' : '');
         el('docEditorView').hidden = true;
         el('docHome').hidden = false;
         if (canEdit) el('docNewBtn').onclick = newProjectDocFromModal;

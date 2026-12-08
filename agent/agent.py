@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -68,13 +69,32 @@ def git_status(root: str) -> dict | None:
     path = Path(root).expanduser()
     if not path.is_dir() or not (path / ".git").exists():
         return None
-    branch = git(path, "branch", "--show-current") or "HEAD"
-    dirty = bool(git(path, "status", "--porcelain"))
-    subject, commit_date = "", ""
+    out = git(path, "status", "--porcelain=v1", "-b")
+    lines = [line for line in out.splitlines() if line.strip()]
+    header = lines[0][3:] if lines and lines[0].startswith("## ") else ""
+    entries = [line for line in lines if not line.startswith("## ")]
+    branch = header.split("...")[0].split(" [")[0].strip() or "HEAD"
+    if branch.startswith("No commits yet on "):
+        branch = branch[len("No commits yet on "):]
+    upstream = ""
+    ahead = behind = 0
+    if "..." in header:
+        upstream = header.split("...", 1)[1].split(" [")[0].strip()
+    m = re.search(r"ahead (\d+)", header)
+    if m:
+        ahead = int(m.group(1))
+    m = re.search(r"behind (\d+)", header)
+    if m:
+        behind = int(m.group(1))
+    staged = sum(1 for line in entries if line[0] not in " ?!")
+    unstaged = sum(
+        1 for line in entries if len(line) > 1 and line[1] not in " ?!"
+    )
+    untracked = sum(1 for line in entries if line.startswith("??"))
+    last_hash, subject, commit_date = "", "", ""
     try:
-        subject, _, commit_date = git(
-            path, "log", "-1", "--format=%s|%cI"
-        ).partition("|")
+        last_hash, _, rest = git(path, "log", "-1", "--format=%h|%s|%cI").partition("|")
+        subject, _, commit_date = rest.partition("|")
     except Exception:
         pass  # repository without commits yet
     return {
@@ -82,8 +102,15 @@ def git_status(root: str) -> dict | None:
         "path": str(path),
         "data": {
             "branch": branch,
-            "dirty": dirty,
+            "upstream": upstream,
+            "ahead": ahead,
+            "behind": behind,
+            "staged": staged,
+            "unstaged": unstaged,
+            "untracked": untracked,
+            "dirty": bool(entries),
             "last_commit": subject,
+            "last_hash": last_hash,
             "commit_date": commit_date,
         },
     }
