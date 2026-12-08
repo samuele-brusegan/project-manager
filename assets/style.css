@@ -196,8 +196,8 @@ body.light .card-menu .delete-link{color:var(--red)}
 .port-ormeggi li:last-child{border-bottom:0}
 .port-link{padding:0;text-align:left;font-weight:600;font-size:13px;color:var(--blue)}
 .port-link:hover{text-decoration:underline}
-.port-actions{display:flex;align-items:center;gap:8px;margin-top:auto}
-.port-actions .secondary{flex:1;background:none;border-color:var(--sheet-line);color:var(--sheet-mut);padding:7px 10px;font-size:12px}
+.port-actions{display:flex;align-items:center;gap:8px;margin-top:auto;flex-wrap:wrap}
+.port-actions .secondary{flex:1 1 40%;background:none;border-color:var(--sheet-line);color:var(--sheet-mut);padding:7px 10px;font-size:12px}
 .port-actions .secondary:hover{color:var(--sheet-fg);border-color:var(--sheet-mut)}
 .port-remove{width:28px;height:28px;flex:none;border-radius:3px;color:var(--sheet-mut);font-size:15px}
 .port-remove:hover{background:#00000010;color:var(--red)}
@@ -294,6 +294,8 @@ body.light .task-center-item{box-shadow:0 6px 20px #6b5f4720}
 .task-actions button:hover{background:#00000010;color:var(--sheet-fg)}
 .location{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:8px 0;border-bottom:1px dashed var(--sheet-line);font-size:13px}
 .location .mono{font-size:11.5px}
+.agent-line{display:block;margin-top:2px;font:400 11px var(--mono);color:var(--sheet-mut)}
+.agent-line.muted{opacity:.7}
 .location button{color:var(--sheet-mut);width:24px;height:24px;border-radius:3px}
 .location button:hover{background:#00000010;color:var(--sheet-fg)}
 .git-tree{max-height:300px;overflow-y:auto}
@@ -339,7 +341,9 @@ body.light .login-screen{background:radial-gradient(700px 400px at 70% 10%,#b741
 .ui-dialog h3{font-size:17px;margin-bottom:6px}
 .ui-dialog p{margin:0 0 14px;font-size:13px;color:var(--sheet-mut)}
 .ui-dialog label{display:flex;flex-direction:column;gap:5px;font-size:12.5px;font-weight:600;margin-bottom:11px}
-.ui-dialog input,.ui-dialog select{background:#ffffff70;border-color:var(--sheet-line);color:var(--sheet-fg)}
+.ui-dialog input,.ui-dialog select,.ui-dialog textarea{background:#ffffff70;border-color:var(--sheet-line);color:var(--sheet-fg)}
+.ui-dialog textarea{font-family:var(--mono);font-size:11.5px;resize:vertical;min-height:72px;line-height:1.5}
+.ui-dialog textarea[readonly]{user-select:all}
 .ui-dialog-actions{display:flex;justify-content:flex-end;gap:10px;margin-top:8px}
 #notice{position:fixed;bottom:24px;right:24px;z-index:95;background:var(--sheet);color:var(--sheet-fg);border-left:3px solid var(--green);border-radius:3px;box-shadow:var(--shadow);padding:12px 18px;font:500 13px var(--sans);opacity:0;transform:translateY(8px);transition:opacity .25s,transform .25s;pointer-events:none;max-width:min(420px,calc(100vw - 48px))}
 #notice.show{opacity:1;transform:none}
@@ -436,7 +440,7 @@ header{min-height:64px}.content{max-width:1500px;padding:40px 44px 80px}
 /* Surfaces follow the selected theme throughout the application. */
 body:not(.light){--sheet:#1b2b34;--sheet-fg:#edf5f2;--sheet-mut:#b5c9c2;--sheet-line:#3a5058;--paper-2:#243841;--paper-3:#435962;--blue:#83c8bf;--green:#75c7a6;--mut-paper:#b5c9c2}
 body:not(.light) .manifest th{background:#243841}
-body:not(.light) .modal input,body:not(.light) .modal textarea,body:not(.light) .modal select,body:not(.light) .login-box input,body:not(.light) .ui-dialog input,body:not(.light) .ui-dialog select,body:not(.light) .add-line input,body:not(.light) .add-line select,body:not(.light) .project-page .add-line input,body:not(.light) .project-page .add-line select{background:#14232b;color:var(--sheet-fg);border-color:var(--sheet-line);color-scheme:dark}
+body:not(.light) .modal input,body:not(.light) .modal textarea,body:not(.light) .modal select,body:not(.light) .login-box input,body:not(.light) .ui-dialog input,body:not(.light) .ui-dialog select,body:not(.light) .ui-dialog textarea,body:not(.light) .add-line input,body:not(.light) .add-line select,body:not(.light) .project-page .add-line input,body:not(.light) .project-page .add-line select{background:#14232b;color:var(--sheet-fg);border-color:var(--sheet-line);color-scheme:dark}
 body:not(.light) .project-open,body:not(.light) .port-link,body:not(.light) .link,body:not(.light) .auth-switch,body:not(.light) .notification-head button{color:#83c8bf}
 body:not(.light) .stamp.r,body:not(.light) .manifest .stamp.r,body:not(.light) .task-priority.high,body:not(.light) .task-due.overdue{color:#ffab91}
 body:not(.light) .stamp.b,body:not(.light) .manifest .stamp.b,body:not(.light) .task-priority.low{color:#93c9ee}

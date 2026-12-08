@@ -3,7 +3,7 @@
 document.head.insertAdjacentHTML('beforeend', '<link rel="icon" type="image/svg+xml" href="assets/favicon.svg">');
 
 let projects = [], currentUser = null, registerMode = false, currentView = 'overview',
-    computers = [], githubPreviewUrl = '', csrfToken = '';
+    computers = [], agentState = [], githubPreviewUrl = '', csrfToken = '';
 
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#039;'}[m]));
@@ -134,6 +134,7 @@ async function load() {
   $('#projectGrid').innerHTML = '<div class="manifest"><div class="skel-row"></div><div class="skel-row"></div><div class="skel-row"></div></div>';
   projects = await api('list');
   try { computers = await api('computers'); } catch(e) { computers = []; }
+  try { agentState = await api('agent-state'); } catch(e) { agentState = []; }
   render();
   refreshNotifications();
 }
@@ -241,6 +242,20 @@ function taskRow(t, pid) {
   return `<div class="task-row"><label class="detail-task ${+t.done ? 'is-done' : ''}"><input type="checkbox" ${+t.done ? 'checked' : ''} ${canEdit ? '' : 'disabled'} onchange="toggleTask(${t.id},${pid},this.checked)"><span>${esc(t.title)}<small class="task-priority ${esc(t.priority||'medium')}">${PRIORITY[t.priority]||'Media'}</small>${taskDue(t)}</span></label>
   ${canEdit ? `<span class="task-actions"><button type="button" aria-label="Modifica task" onclick="editTask(${t.id},${pid})">✎</button><button type="button" aria-label="Elimina task" onclick="deleteTask(${t.id},${pid})">×</button></span>` : ''}</div>`;
 }
+function agentReportFor(l, kind) {
+  const norm = p => String(p || '').replace(/\/+$/, '');
+  return agentState.find(x => +x.computer_id === +l.computer_id && x.kind === (kind || 'git-status') && norm(x.path) === norm(l.folder));
+}
+function agentLine(l) {
+  const r = agentReportFor(l);
+  if (r && r.data) {
+    const d = r.data;
+    return `<small class="agent-line">agent: <b>${esc(d.branch || '—')}</b>${d.dirty ? ' · sporco' : ''}${d.last_commit ? ' · ' + esc(d.last_commit) : ''} · visto ${esc(relTime(r.received_at || r.observed_at))}</small>`;
+  }
+  const c = computers.find(x => +x.id === +l.computer_id);
+  if (c && +c.has_agent) return '<small class="agent-line muted">agent: nessun report per questo percorso</small>';
+  return '';
+}
 function detail(id) {
   $('#accountPage').classList.remove('open');
   const p = projects.find(x => x.id === id);
@@ -258,7 +273,7 @@ function detail(id) {
       ${canEdit ? `<div class="add-line quick-task"><input id="newTask" placeholder="Scrivi un nuovo task…" aria-label="Nuovo task"><select id="newTaskPriority" aria-label="Priorità"><option value="medium">Media</option><option value="high">Alta</option><option value="low">Bassa</option></select><input id="newTaskDue" type="date" aria-label="Scadenza"><button type="button" onclick="addTask(${p.id})">Aggiungi</button></div>` : ''}
       ${[...tasks].sort((a,b) => +a.done - +b.done || (a.due_date || '9999').localeCompare(b.due_date || '9999')).map(t => taskRow(t, p.id)).join('') || '<p class="sub">Nessun task. Aggiungine uno per iniziare.</p>'}</div>
     <div class="project-resources"><div class="detail-section"><h3>Percorsi e repository</h3>
-      ${locations.map(l => `<div class="location"><span><b>${esc(l.computer || 'Porto')}</b></span><span class="mono">${esc(l.folder)}</span><span>${canEdit ? `<button type="button" aria-label="Modifica percorso" onclick="editLocation(${l.id},${p.id})">✎</button><button type="button" aria-label="Rimuovi percorso" onclick="removeLocation(${l.id},${p.id})">×</button>` : ''}</span></div>`).join('') || '<p class="sub">Nessun percorso locale associato.</p>'}
+      ${locations.map(l => `<div class="location"><span><b>${esc(l.computer || 'Porto')}</b>${agentLine(l)}</span><span class="mono">${esc(l.folder)}</span><span>${canEdit ? `<button type="button" aria-label="Modifica percorso" onclick="editLocation(${l.id},${p.id})">✎</button><button type="button" aria-label="Rimuovi percorso" onclick="removeLocation(${l.id},${p.id})">×</button>` : ''}</span></div>`).join('') || '<p class="sub">Nessun percorso locale associato.</p>'}
       ${reveal('＋ Associa un percorso', `<select id="locationComputer" aria-label="Macchina">${computers.map(c => `<option value="${c.id}">${esc(c.name)}</option>`).join('')}</select><input id="newFolder" placeholder="/percorso/della/repo"><button type="button" aria-label="Aggiungi percorso" onclick="addLocation(${p.id})">＋</button>`)}
       ${canEdit && !computers.length ? `<button type="button" class="text-button" onclick="addComputer()">Registra prima una macchina →</button>` : ''}
       ${p.repo_url || locations.length ? `<div class="detail-repo">${p.repo_url ? `<a class="link" target="_blank" rel="noopener" href="${esc(safeUrl(p.repo_url))}">${esc(p.repo_url)}</a>` : ''}
@@ -267,9 +282,13 @@ function detail(id) {
     <div class="detail-section"><h3>Collegamenti</h3>
       ${projectLinkRows(p) || '<p class="sub">Nessun collegamento registrato.</p>'}
       ${reveal('＋ Aggiungi collegamento', `<input id="newLinkLabel" placeholder="Nome (es. Documentazione)"><input id="newLinkUrl" type="url" placeholder="https://..."><button type="button" aria-label="Aggiungi link" onclick="addProjectLink(${p.id})">＋</button>`)}</div>
+    <div class="detail-section"><h3>Documentazione</h3><div id="docList"><p class="sub">Caricamento…</p></div>
+      <button type="button" class="text-button" onclick="openProjectDocs(${p.id})">Tutti i documenti →</button>
+      ${canEdit ? `<button type="button" class="secondary" onclick="newProjectDoc(${p.id})">${hubIcon('plus')} Nuovo documento</button>` : ''}</div>
     <section class="detail-section"><h3>${hubIcon('people')} Collaboratori</h3><div id="projectMembers" aria-live="polite">Caricamento…</div></section>
     </div></div>`;
   loadMembers(p);
+  loadDocList(p.id);
   $('#detailModal').dataset.projectId = id;
   $('#detailModal').classList.add('open');
   $('#pageTitle').textContent = p.name;
@@ -402,22 +421,34 @@ async function removeLocation(id, pid) {
 }
 async function syncGit(id) {
   const p = projects.find(x => x.id === id);
-  const path = (p.locations || [])[0]?.folder;
-  if (!path) return notice('Nessun percorso Git: aggiungi una cartella locale nel dettaglio', true);
+  const locations = p.locations || [];
+  const loc = locations.find(l => agentReportFor(l, 'git-status')) || locations[0];
+  if (!loc) return notice('Nessun percorso Git: aggiungi una cartella locale nel dettaglio', true);
+  const rep = agentReportFor(loc, 'git-status');
   try {
-    const x = await api('git-info', {path});
+    // percorsi su macchine remote: usa il report dell'agent, non git locale
+    const x = rep && rep.data
+      ? { last_commit: rep.data.last_commit || '', commit_date: rep.data.commit_date ? String(rep.data.commit_date).slice(0, 10) : '', branch: rep.data.branch || '' }
+      : await api('git-info', { path: loc.folder });
     await api('save', {...p, last_commit: x.last_commit, commit_date: x.commit_date ? x.commit_date.slice(0,10) : ''});
-    await load(); notice('Dati Git aggiornati');
+    await load(); notice(rep ? 'Dati Git aggiornati dal report agente' : 'Dati Git aggiornati');
     if ($('#detailModal').classList.contains('open')) detail(id);
   } catch(e) { notice(e.message, true); }
 }
+function gitTreeHtml(commits, note) {
+  return `<div class="detail-section git-tree"><h3>Git tree e branch${note ? ' <small>' + esc(note) + '</small>' : ''}</h3>${commits.map(c => { const [hash,date,author,refs,subject] = c.split('|'); return `<div><code>${esc(hash)}</code><span>${esc(subject)} <small>${esc(refs||'')}</small></span><small>${esc(date)} · ${esc(author)}</small></div>`; }).join('') || '<p class="sub">Nessun commit.</p>'}</div>`;
+}
 async function showTree(id) {
   const p = projects.find(x => x.id === id);
-  const path = (p.locations || [])[0]?.folder;
-  if (!path) return notice('Nessun percorso Git: aggiungi una cartella locale nel dettaglio', true);
+  const locations = p.locations || [];
+  const loc = locations.find(l => agentReportFor(l, 'git-log')) || locations[0];
+  if (!loc) return notice('Nessun percorso Git: aggiungi una cartella locale nel dettaglio', true);
   try {
-    const x = await api('git-tree', {path});
-    $('#detail').insertAdjacentHTML('beforeend', `<div class="detail-section git-tree"><h3>Git tree e branch</h3>${x.commits.map(c => { const [hash,date,author,refs,subject] = c.split('|'); return `<div><code>${esc(hash)}</code><span>${esc(subject)} <small>${esc(refs||'')}</small></span><small>${esc(date)} · ${esc(author)}</small></div>`; }).join('') || '<p class="sub">Nessun commit.</p>'}</div>`);
+    const rep = agentReportFor(loc, 'git-log');
+    const commits = rep && rep.data && rep.data.commits
+      ? rep.data.commits
+      : (await api('git-tree', { path: loc.folder })).commits;
+    $('#detail').insertAdjacentHTML('beforeend', gitTreeHtml(commits, rep ? 'dati agente · visto ' + relTime(rep.received_at || rep.observed_at) : ''));
   } catch(e) { notice(e.message, true); }
 }
 function editProject(id) {
@@ -515,11 +546,11 @@ function uiDialog({title, message, fields = [], confirm = 'Conferma', cancel = '
     const controls = [];
     fields.forEach(f => {
       const label = document.createElement('label'); label.textContent = f.label;
-      const input = f.type === 'select' ? document.createElement('select') : document.createElement('input');
+      const input = f.type === 'select' ? document.createElement('select') : (f.readonly ? document.createElement('textarea') : document.createElement('input'));
       input.name = f.name;
-      if (f.type !== 'select') input.type = f.type || 'text';
+      if (f.type !== 'select' && !f.readonly) input.type = f.type || 'text';
+      if (f.readonly) { input.readOnly = true; input.rows = 3; }
       input.placeholder = f.placeholder || ''; input.value = f.value || ''; input.required = !!f.required;
-      if (f.readonly) input.readOnly = true;
       if (f.options) f.options.forEach(o => { const op = document.createElement('option'); op.value = o[0]; op.textContent = o[1]; input.append(op); });
       if (f.value != null) input.value = f.value;
       label.append(input); box.append(label); controls.push(input);
@@ -536,7 +567,11 @@ function uiDialog({title, message, fields = [], confirm = 'Conferma', cancel = '
     actions.append(cancelButton, ok); box.append(actions); wrap.append(box);
     wrap.onclick = e => { if (e.target === wrap) close(); };
     document.body.append(wrap); document.addEventListener('keydown', key);
-    setTimeout(() => controls[0]?.focus(), 0);
+    setTimeout(() => {
+      const el = controls[0];
+      if (fields[0]?.readonly && el && el.select) el.select();
+      else el?.focus();
+    }, 0);
   });
 }
 const uiPrompt = o => uiDialog(o);
@@ -547,6 +582,7 @@ function activateView(view) {
   currentView = view;
   $('#detailModal').classList.remove('open');
   $('#accountPage').classList.remove('open');
+  if (typeof destroyDocs === 'function') destroyDocs();
   $('#search').value = '';
   $('.filters').open = false;
   document.querySelectorAll('.nav').forEach(button => {
@@ -652,6 +688,7 @@ document.addEventListener('keydown', e => {
   if (e.key !== 'Escape' || document.querySelector('.ui-dialog-wrap')) return;
   if ($('#modal').classList.contains('open')) { closeModal(); return; }
   if ($('#accountPage').classList.contains('open')) activateView('overview');
+  else if ($('#docModal')?.classList.contains('open')) { if (typeof closeDocs === 'function') closeDocs(); }
   else if ($('#detailModal').classList.contains('open')) { $('#detailModal').classList.remove('open'); render(); }
 });
 $('#modal').addEventListener('click', e => { if (e.target === e.currentTarget) closeModal(); });

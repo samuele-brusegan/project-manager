@@ -89,6 +89,31 @@ def git_status(root: str) -> dict | None:
     }
 
 
+def git_log(root: str) -> dict | None:
+    path = Path(root).expanduser()
+    if not path.is_dir() or not (path / ".git").exists():
+        return None
+    try:
+        out = git(
+            path,
+            "log",
+            "--all",
+            "--date=short",
+            "--pretty=format:%h|%ad|%an|%D|%s",
+            "--max-count=120",
+        )
+    except Exception:
+        return None  # repository without commits yet or git failure
+    commits = [line for line in out.splitlines() if line.strip()]
+    if not commits:
+        return None
+    return {
+        "kind": "git-log",
+        "path": str(path),
+        "data": {"commits": commits},
+    }
+
+
 def collect(cfg: dict[str, str]) -> list[dict]:
     reports: list[dict] = [
         {
@@ -101,9 +126,12 @@ def collect(cfg: dict[str, str]) -> list[dict]:
         if not root:
             continue
         try:
-            report = git_status(root)
-            if report:
-                reports.append(report)
+            status = git_status(root)
+            if status:
+                reports.append(status)
+            log = git_log(root)
+            if log:
+                reports.append(log)
         except Exception as error:  # a broken repo must not sink the report
             print(f"agent: skip {root}: {error}", file=sys.stderr)
     return reports

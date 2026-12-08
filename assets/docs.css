@@ -1,0 +1,208 @@
+/* Documentazione di progetto — editor markdown + cronologia versioni.
+   La pagina resta "carta" in entrambi i temi, come i fogli del manifest. */
+
+/* ---------- galleria documenti ---------- */
+.doc-home h1 { font-size: clamp(26px,4vw,38px); font-weight: 750; }
+.doc-rows { display: flex; flex-direction: column; gap: 8px; margin: 18px 0 22px; max-width: 720px; }
+.doc-row { display: flex; align-items: center; gap: 8px; }
+.doc-open {
+    flex: 1; min-width: 0; text-align: left;
+    background: var(--sheet); color: var(--sheet-fg);
+    border: 1px solid var(--sheet-line); border-radius: 10px;
+    padding: 12px 16px; display: flex; flex-direction: column; gap: 2px;
+}
+.doc-open:hover { border-color: var(--blue); }
+.doc-open b { font-size: 14.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.doc-open small { color: var(--sheet-mut); font-size: 12px; }
+.doc-row-actions { display: flex; gap: 4px; flex: none; }
+
+/* ---------- testata editor ---------- */
+.doc-head {
+    display: flex; align-items: flex-start; justify-content: space-between;
+    gap: 16px; flex-wrap: wrap; margin-bottom: 14px;
+}
+.doc-head-main { min-width: 0; }
+.doc-head-main h1 { font-size: 26px; line-height: 1.2; overflow-wrap: anywhere; }
+.doc-head-main .sub { color: var(--mut-ink); margin-top: 4px; }
+.doc-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+.doc-mode { display: flex; background: var(--panel-2); border: 1px solid var(--line); border-radius: 6px; padding: 2px; }
+.doc-mode-btn {
+    padding: 5px 14px; font-size: .82rem; font-weight: 600;
+    color: var(--fg-2); background: none; border: none; border-radius: 4px; cursor: pointer;
+}
+.doc-mode-btn.active { background: var(--accent); color: var(--paper); }
+
+.zoom-ctl { display: flex; align-items: center; gap: 2px; background: var(--panel-2); border: 1px solid var(--line); border-radius: 6px; padding: 2px; }
+.zoom-ctl button { padding: 4px 9px; font-size: .82rem; color: var(--fg); background: none; border: none; border-radius: 4px; cursor: pointer; }
+.zoom-ctl button:hover { background: var(--panel); }
+#docZoomLabel { min-width: 44px; text-align: center; font: 500 11px var(--mono); color: var(--fg-2); cursor: default; }
+
+.doc-status { font: 500 11.5px var(--mono); color: var(--mut-ink); min-width: 120px; text-align: right; }
+.doc-status.saved { color: var(--green-hi); }
+.doc-status.dirty { color: var(--amber); }
+.doc-status.error { color: var(--red-hi); }
+
+/* ---------- area editor + cronologia ---------- */
+.doc-body { display: flex; gap: 14px; align-items: stretch; min-height: 0; }
+#docEditor { flex: 1; min-width: 0; min-height: 70vh; display: flex; flex-direction: column; }
+#docEditor > .toastui-editor-defaultUI {
+    flex: 1; min-height: 0; min-width: 0;
+    border: 1px solid var(--line); border-radius: 10px; overflow: hidden;
+    display: flex; flex-direction: column; background: #fff;
+}
+
+#docHistory {
+    flex: none; width: 300px; max-height: 75vh; overflow-y: auto;
+    background: var(--sheet); color: var(--sheet-fg);
+    border: 1px solid var(--sheet-line); border-radius: 10px; padding: 14px;
+}
+.doc-history-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+.doc-history-head strong { font: 600 11px var(--mono); letter-spacing: .14em; text-transform: uppercase; color: var(--sheet-mut); }
+#docHistoryClose { font-size: 18px; line-height: 1; color: var(--sheet-mut); padding: 2px 8px; }
+.doc-ver { border-top: 1px solid var(--sheet-line); padding: 10px 0; }
+.doc-ver-main { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 13px; }
+.doc-ver-main code { font: 500 11px var(--mono); color: var(--sheet-mut); }
+.doc-ver small { display: block; color: var(--sheet-mut); font-size: 11.5px; margin-top: 3px; }
+.doc-ver-actions { display: flex; gap: 10px; margin-top: 6px; }
+.doc-tag {
+    font: 600 10.5px var(--mono); letter-spacing: .04em;
+    background: var(--blue); color: #fff; border-radius: 3px; padding: 1px 7px;
+}
+
+/* sola lettura: niente editing, niente toolbar interattiva */
+.doc-readonly .toastui-editor-defaultUI-toolbar,
+.doc-readonly .toastui-editor-toolbar { pointer-events: none; opacity: .55; }
+.doc-readonly .toastui-editor-contents { caret-color: transparent; }
+
+/* ---------- Toast UI: toolbar ribbon ---------- */
+.toastui-editor-defaultUI-toolbar {
+    background: #f3f6fb;
+    border-bottom: 1px solid #d5dce8;
+    padding: 4px 10px;
+    flex: none; min-width: 0;
+    overflow-x: auto; scrollbar-width: thin; touch-action: pan-x pan-y;
+}
+.toastui-editor-defaultUI-toolbar > * { flex-shrink: 0; }
+.toastui-editor-toolbar button { border-radius: 3px; }
+.toastui-editor-toolbar button:not(:disabled):hover { background-color: #dce6f5; }
+.toastui-editor-toolbar-divider { background: #c9d4e4; }
+.toastui-editor-toolbar button.codeblock { background-image: none !important; }
+.toastui-editor-toolbar button.codeblock::after {
+    content: '```'; font-family: Consolas, monospace;
+    font-size: 10px; font-weight: 700; color: #555; line-height: 1;
+}
+.callout-btn { height: 26px !important; width: 26px; padding: 0 !important; line-height: 1; font-size: 15px; align-self: center; display: inline-flex !important; align-items: center; justify-content: center; }
+.callout-popup { display: flex; gap: 6px; padding: 6px; }
+.callout-opt { padding: 6px 12px; font-size: .8rem; font-weight: 600; border: 1px solid rgba(0,0,0,.15); border-radius: 4px; cursor: pointer; }
+.callout-opt:hover { filter: brightness(.95); }
+.toastui-editor-popup { max-width: 96vw; overflow-x: auto; }
+@media (max-width: 640px) {
+    .toastui-editor-popup { left: 4px !important; right: 4px !important; margin-left: 0 !important; }
+}
+
+/* ---------- area di lavoro: canvas + pagina ---------- */
+.toastui-editor-main { flex: 1; min-height: 0; background: #e9edf3; }
+.toastui-editor-ww-container { background: #e9edf3; overflow-y: auto !important; }
+.toastui-editor-ww-container .toastui-editor-contents { overflow: visible !important; height: auto !important; }
+.toastui-editor-ww-container .toastui-editor-contents {
+    max-width: 816px !important;
+    min-height: calc(100% - 40px);
+    margin: 20px auto 40px !important;
+    background: #fff;
+    padding: 56px 72px 80px;
+    box-shadow: 0 2px 8px rgba(0,0,0,.18);
+    font-family: Calibri, Carlito, "Segoe UI", Arial, sans-serif;
+    font-size: 11pt; line-height: 1.4; color: #262626;
+}
+.toastui-editor-md-tab-container { display: none !important; }
+.toastui-editor.md-mode .ProseMirror {
+    font-family: "Cascadia Code", Consolas, "Courier New", monospace;
+    font-size: 13.5px; line-height: 1.55;
+    background: #fff; padding: 16px 20px;
+}
+
+/* ---------- tipografia stile documento ---------- */
+.toastui-editor-contents p { margin: 0 0 8pt; }
+.toastui-editor-contents h1, .toastui-editor-contents h2, .toastui-editor-contents h3,
+.toastui-editor-contents h4, .toastui-editor-contents h5, .toastui-editor-contents h6 {
+    font-family: "Calibri Light", Calibri, Carlito, "Segoe UI", sans-serif;
+    color: #2f5496; font-weight: 500; margin: 14pt 0 4pt;
+    border-bottom: none; page-break-after: avoid;
+}
+.toastui-editor-contents h1 { font-size: 20pt; }
+.toastui-editor-contents h2 { font-size: 16pt; }
+.toastui-editor-contents h3 { font-size: 13pt; }
+.toastui-editor-contents h4 { font-size: 11.5pt; font-style: italic; }
+.toastui-editor-contents a { color: #0563c1; text-decoration: underline; }
+.toastui-editor-contents ul, .toastui-editor-contents ol { margin: 0 0 8pt 22pt; }
+.toastui-editor-contents li { margin-bottom: 2pt; }
+.toastui-editor-contents blockquote {
+    margin: 8pt 0; padding: 8pt 12pt;
+    background: #f2f6fb; border-left: 3px solid #2f5496; color: #333;
+}
+.toastui-editor-contents hr { border: 0; border-top: 1px solid #d0d0d0; margin: 16pt 0; }
+.toastui-editor-contents img { max-width: 100%; height: auto; display: block; margin: 8pt auto; }
+.toastui-editor-contents code {
+    font-family: Consolas, monospace; font-size: 10pt;
+    background: #f3f3f3; padding: 1px 4px; border-radius: 3px;
+}
+.toastui-editor-contents pre {
+    background: #f7f7f7; border: 1px solid #e0e0e0;
+    padding: 10px 14px; border-radius: 4px; overflow-x: auto;
+}
+.toastui-editor-contents pre code { background: none; padding: 0; }
+.toastui-editor-contents table { border-collapse: collapse; width: 100%; margin: 10pt 0; font-size: 10.5pt; }
+.toastui-editor-contents th, .toastui-editor-contents td {
+    border: 1px solid #9cb1cc; padding: 4pt 8pt; vertical-align: top; text-align: left;
+}
+.toastui-editor-contents th { background: #dbe5f1; color: #1f3864; font-weight: 600; }
+.toastui-editor-contents tbody tr:nth-child(even) { background: #f4f7fb; }
+
+/* ---------- callout > [!tipo] ---------- */
+.toastui-editor-contents blockquote.callout {
+    margin: 8pt 0; padding: 10pt 14pt; border: none;
+    border-left: 4px solid #2e74b5; border-radius: 0 4px 4px 0;
+    background: #dbe5f1; color: #1f3864;
+}
+.toastui-editor-contents blockquote.callout-nota       { background: #dbe5f1; border-left-color: #2e74b5; color: #1f3864; }
+.toastui-editor-contents blockquote.callout-attenzione { background: #fff2cc; border-left-color: #bf8f00; color: #5f4300; }
+.toastui-editor-contents blockquote.callout-ok         { background: #e2efda; border-left-color: #538135; color: #2f4d1a; }
+.toastui-editor-contents blockquote.callout-errore     { background: #fce4e4; border-left-color: #c00000; color: #7a1010; }
+.toastui-editor-contents blockquote.callout-formula    { background: #f2f2f2; border-left-color: #7f7f7f; color: #333333; }
+.toastui-editor-contents blockquote.callout p,
+.toastui-editor-contents blockquote.callout li { color: inherit; }
+
+/* ---------- note a piè di pagina [^n] ---------- */
+.toastui-editor-contents sup.fn-ref,
+.toastui-editor-contents sup.fn-def { font-size: 70%; font-weight: 600; }
+.toastui-editor-contents sup.fn-ref { color: #0563c1; }
+.toastui-editor-contents sup.fn-def { color: #7f7f7f; }
+
+/* ---------- anchor interni ---------- */
+.anchor-flash { animation: anchorFlash 1.6s ease-out; }
+@keyframes anchorFlash { 0% { background: #fff3a3; } 100% { background: transparent; } }
+
+/* ---------- responsive ---------- */
+@media (max-width: 900px) {
+    .doc-head { flex-direction: column; }
+    .toastui-editor-ww-container .toastui-editor-contents {
+        margin: 10px auto 20px; padding: 40px 28px 60px;
+    }
+    #docHistory { position: absolute; right: 12px; top: 110px; z-index: 20; max-height: 70vh; }
+    .doc-body { position: relative; }
+}
+@media (max-width: 640px) {
+    .zoom-ctl { display: none; }
+    .doc-status { display: none; }
+    .toastui-editor-ww-container .toastui-editor-contents { margin: 6px auto 14px; padding: 28px 18px 44px; }
+    .toastui-editor.md-mode .ProseMirror { padding: 12px 14px; }
+    .toastui-editor-toolbar button { min-width: 28px; padding: 0 3px; }
+    .toastui-editor-toolbar-divider { margin-left: 1px; margin-right: 1px; }
+    .toastui-editor-defaultUI-toolbar { padding: 4px 1px; }
+    #docHistory { left: 8px; right: 8px; width: auto; }
+}
+@media (pointer: coarse) {
+    .doc-mode-btn, .zoom-ctl button { min-height: 34px; }
+    .toastui-editor-toolbar button { min-width: 32px; min-height: 34px; touch-action: manipulation; }
+}
