@@ -241,4 +241,4 @@ if(isset($_GET['api'])){$a=$_GET['api'];$in=body();
     <div class="form-actions"><button type="button" class="secondary" id="cancel">Annulla</button><button class="primary">Salva progetto</button></div>
   </form>
 </div></div>
-<script src="assets/workspace.js?v=4"></script><script src="assets/force-map.js?v=1"></script><script src="assets/app.js?v=16"></script><script src="assets/docs.js?v=2"></script></body></html>
+<script src="assets/workspace.js?v=4"></script><script src="assets/force-map.js?v=1"></script><script src="assets/app.js?v=17"></script><script src="assets/docs.js?v=2"></script></body></html>

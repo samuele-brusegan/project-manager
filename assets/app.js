@@ -283,6 +283,8 @@ function detail(id) {
   const p = projects.find(x => x.id === id);
   if (!p) return;
   const tasks = p.tasks || [], locations = p.locations || [];
+  const gitStates = locations.map(l => agentReportFor(l, 'git-status')).filter(r => r && r.data);
+  const diverged = new Set(gitStates.map(r => `${r.data.branch || '?'}@${r.data.last_hash || r.data.last_commit || '?'}`)).size > 1;
   const canEdit = ['owner','editor'].includes(p.member_role);
   const reveal = (label, inner) => canEdit
     ? `<button type="button" class="add-reveal" onclick="this.hidden=true;this.nextElementSibling.hidden=false;this.nextElementSibling.querySelector('input,select')?.focus()">${label}</button><div class="add-line" hidden>${inner}</div>`
@@ -291,7 +293,7 @@ function detail(id) {
     <div class="detail-head"><div><h1>${esc(p.name)}</h1></div>${canEdit ? `<div class="detail-actions">${p.member_role === 'owner' ? `<button type="button" class="secondary" onclick="shareProject(${p.id})">Condividi</button>` : ''}<button type="button" class="secondary" onclick="editProject(${p.id})">Modifica progetto</button>${p.member_role === 'owner' ? `<button type="button" class="danger" onclick="deleteProject(${p.id})">Elimina</button>` : ''}</div>` : ''}</div>
     <div class="detail-route">${stampFor(p)}<span class="detail-role">${({owner:'Proprietario',editor:'Editor',viewer:'Visualizzatore'})[p.member_role] || ''}</span></div>
     ${p.description ? `<p class="detail-desc">${esc(p.description)}</p>` : ''}
-    <div class="project-layout"><div class="project-repos"><div class="detail-section repo-section"><h3>${hubIcon('git')} Percorsi e repository</h3>
+    <div class="project-layout"><div class="project-repos"><div class="detail-section repo-section"><h3>${hubIcon('git')} Percorsi e repository${diverged ? ` <span class="git-badge warn" title="${esc(gitStates.map(r => `${r.data.branch || '?'} · ${r.data.last_hash || r.data.last_commit || '?'}`).join('  |  '))}">divergenti</span>` : ''}</h3>
       ${locations.map(l => repoCard(l, p.id, canEdit)).join('') || '<p class="sub">Nessun percorso locale associato.</p>'}
       ${reveal('＋ Associa un percorso', `<select id="locationComputer" aria-label="Macchina">${computers.map(c => `<option value="${c.id}">${esc(c.name)}</option>`).join('')}</select><input id="newFolder" placeholder="/percorso/della/repo"><button type="button" aria-label="Aggiungi percorso" onclick="addLocation(${p.id})">＋</button>`)}
       ${canEdit && !computers.length ? `<button type="button" class="text-button" onclick="addComputer()">Registra prima una macchina →</button>` : ''}
