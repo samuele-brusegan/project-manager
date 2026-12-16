@@ -28,9 +28,10 @@ with tempfile.TemporaryDirectory() as tmp:
         base = f'http://127.0.0.1:{port}/index.php?api='
         def client():
             return urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
-        def call(opener, action, payload=None, csrf=None):
+        def call(opener, action, payload=None, csrf=None, extra_headers=None):
             headers = {'Content-Type': 'application/json'}
             if csrf: headers['X-CSRF-Token'] = csrf
+            if extra_headers: headers.update(extra_headers)
             request = urllib.request.Request(base + action, headers=headers,
                 data=None if payload is None else json.dumps(payload).encode())
             try:
@@ -75,6 +76,20 @@ with tempfile.TemporaryDirectory() as tmp:
         assert call(a, 'login', {'email':'a@example.test', 'password':'password123'}, fresh).get('error')
         assert call(a, 'login', {'email':'a@example.test', 'password':'nuovapassword'}, fresh).get('ok')
         assert call(b, 'session')['user']['name'] == 'B'
+        csrf = call(a, 'session')['csrf']
+        computer = call(a, 'computers')[0]['id']
+        agent_token = call(a, 'agent-token-create', {'computer_id':computer}, csrf)['token']
+        auth = {'Authorization':'Bearer ' + agent_token}
+        def agent_report(paths):
+            reports = [{'kind':'heartbeat', 'data':{'version':'test'}}]
+            reports += [{'kind':'git-status', 'path':path, 'data':{'branch':'main', 'unpushed':1, 'dirty':True}} for path in paths]
+            return call(a, 'agent-report', {'agent':{'name':'Host'}, 'reports':reports}, extra_headers=auth)
+        assert agent_report(['/one', '/two'])['accepted'] == 3
+        assert sorted(row['path'] for row in call(a, 'agent-state') if row['kind'] == 'git-status') == ['/one', '/two']
+        assert agent_report(['/two'])['accepted'] == 2
+        state = call(a, 'agent-state')
+        assert [row['path'] for row in state if row['kind'] == 'git-status'] == ['/two'], state
+        assert any(row['kind'] == 'heartbeat' for row in state), state
         print('Security integration checks: OK')
     finally:
         subprocess.run(['docker', 'rm', '-f', container_name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)

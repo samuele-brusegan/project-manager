@@ -50,9 +50,11 @@ docker compose up -d --force-recreate app
 
 Nell’app salvare i percorsi reali dell’host, ad esempio `/home/samuele/development/mio-progetto`. Il servizio non usa il socket Docker e non permette comandi Git arbitrari.
 
-## Agent sulle macchine
+## Agent e relay locale sulle macchine
 
-Ogti computer registrato può ospitare un piccolo agent che invia snapshot di stato (git, heartbeat) con un semplice `POST /api/agent-report` autenticato da token revocabile. Nella vista Mappa, la scheda di un computer ha il pulsante **Installa agent**: un click genera il token e copia negli appunti un comando `curl … | sh` da incollare nel terminale della macchina remota. L'installer (`agent/install.sh`, servito da `?api=agent-install`) scarica `agent/agent.py` (servito da `?api=agent-source`), scrive la configurazione in `~/.local/share/project-hub-agent/config.env` e, se disponibile, aggiunge un cron ogni 15 minuti. Le cartelle dei progetti associate al computer vengono precompilate in `HUB_ROOTS`. Ogni report aggiorna `computers.last_seen_at`, mostrato in UI come "Agent visto …".
+Ogni computer registrato può ospitare un piccolo agent che invia snapshot di stato (git, heartbeat) con un semplice `POST /api/agent-report` autenticato da token revocabile. Nella vista Mappa o Agent, la scheda di un computer ha il pulsante **Installa agent**: un click genera il token e copia negli appunti un comando `curl … | sh` da incollare nel terminale della macchina remota. L'installer (`agent/install.sh`, servito da `?api=agent-install`) scarica `agent/agent.py` (servito da `?api=agent-source`), scrive la configurazione in `~/.local/share/project-hub-agent/config.env` e avvia la modalità `watch`, mantenendola attiva tramite cron (`@reboot` più un controllo ogni 5 minuti). Le cartelle dei progetti associate al computer vengono precompilate in `HUB_ROOTS`; una voce può essere sia un repository sia una cartella contenitore, nel qual caso l'agent cerca repository Git fino a tre livelli di profondità.
+
+In modalità `watch` l'agent espone lo stato Git soltanto su loopback in `http://127.0.0.1:8797/reports`; quando la pagina del Project Hub viene aperta sulla stessa macchina, il browser interroga quel relay, innesca una scansione locale e aggiorna la UI quasi in tempo reale finché resta aperta. Il relay risponde via CORS soltanto all'origine configurata in `HUB_URL` e non accetta comandi. Nei browser che implementano Local Network Access, il primo uso richiede un click su “Attiva aggiornamento live” e il consenso alla connessione loopback; dopo il consenso l'aggiornamento riparte automaticamente a ogni apertura. Questi browser richiedono che il Project Hub sia servito in HTTPS: in HTTP il permesso loopback viene negato dal browser. Lo stesso processo invia al server lo snapshot completo ogni 5 minuti (`HUB_SERVER_INTERVAL`, default `300` secondi), quindi gli altri dispositivi continuano a vedere lo stato server con la sua freschezza. Ogni report aggiorna `computers.last_seen_at`, mostrato in UI come "Agent visto …".
 
 ## Funzioni
 - autenticazione multi-utente con password cifrate e sessioni;
@@ -65,6 +67,7 @@ Ogti computer registrato può ospitare un piccolo agent che invia snapshot di st
 - modifica ed eliminazione dei task dal dettaglio progetto e dal centro attività;
 - link multipli per progetto, apribili con un click e corredati dalla favicon del dominio;
 - vista dei computer dell'utente e percorsi locali associati ai progetti;
+- homepage con tutti i repository locali che hanno commit non pushati oppure modifiche non committate;
 - aggiornamento dell'ultimo commit e visualizzazione del Git tree dai repository clonati localmente;
 - compilazione automatica dei dati del progetto dai repository GitHub inserendo l'URL;
 - login Authentik/OIDC opzionale.

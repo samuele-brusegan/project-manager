@@ -58,6 +58,83 @@ function agendaRow(t) {
     ${editable ? `<button type="button" class="icon-btn" title="Modifica task" aria-label="Modifica ${esc(t.title)}" onclick="editTask(${t.id},${t.project.id})">${hubIcon('edit')}</button>` : ''}
   </article>`;
 }
+function repoAttentionEntries(matching) {
+  const rows = [], seen = new Set();
+  const keyFor = (computerId, path) => (+computerId) + '|' + normRepoPath(path);
+  const enrich = (rep, project, location) => {
+    const d = rep && rep.data ? rep.data : null;
+    if (!d || d.missing || d.error) return null;
+    const unpushed = +(d.unpushed ?? d.ahead) || 0;
+    const behind = +d.behind || 0;
+    const staged = +d.staged || 0, unstaged = +d.unstaged || 0, untracked = +d.untracked || 0;
+    const changes = staged + unstaged + untracked;
+    const dirty = !!d.dirty || changes > 0;
+    if (!unpushed && !dirty) return null;
+    return {project, location, report:rep, data:d, unpushed, behind, staged, unstaged, untracked, changes, dirty};
+  };
+  for (const p of projects) {
+    if (matching && !matching.has(p.id)) continue;
+    for (const l of p.locations || []) {
+      const rep = agentReportFor(l, 'git-status');
+      if (!rep) continue;
+      const key = keyFor(l.computer_id, l.folder);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const row = enrich(rep, p, l);
+      if (row) rows.push(row);
+    }
+  }
+  for (const rep of agentState) {
+    if (rep.kind !== 'git-status' || !rep.path) continue;
+    const key = keyFor(rep.computer_id, rep.path);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const computer = computers.find(c => +c.id === +rep.computer_id);
+    const row = enrich(rep, null, {folder:rep.path, computer:computer?.name || 'Computer'});
+    if (row) rows.push(row);
+  }
+  const label = row => row.project ? row.project.name : normRepoPath(row.location.folder).split('/').pop();
+  return rows.sort((a,b) =>
+    Number(!!b.report.local_relay) - Number(!!a.report.local_relay) ||
+    b.unpushed - a.unpushed ||
+    b.changes - a.changes ||
+    label(a).localeCompare(label(b)));
+}
+function repoAttentionBadges(row) {
+  const details = [];
+  if (row.staged) details.push(row.staged + ' in staging');
+  if (row.unstaged) details.push(row.unstaged + ' modificati');
+  if (row.untracked) details.push(row.untracked + ' nuovi');
+  return (row.unpushed ? `<span class="git-badge sync" title="${row.unpushed} commit presenti in locale ma non sui remote">↑${row.unpushed} commit non pushati</span>` : '') +
+    (row.dirty ? `<span class="git-badge warn" title="${esc(details.join(' · ') || 'modifiche non committate')}">${row.changes ? row.changes + ' modifiche non committate' : 'modifiche non committate'}</span>` : '') +
+    (row.behind ? `<span class="git-badge muted" title="Il remote ha commit che mancano in locale">↓${row.behind} dal remote</span>` : '');
+}
+function repoAttentionRow(row) {
+  const live = !!row.report.local_relay && relayOnline;
+  const branch = row.data.branch ? `<span class="git-badge branch">${esc(row.data.branch)}</span>` : '';
+  const seen = row.report.observed_at || row.report.received_at;
+  const fallbackName = normRepoPath(row.location.folder).split('/').pop() || row.location.folder;
+  const title = row.project
+    ? `<button type="button" onclick="detail(${row.project.id})">${esc(row.project.name)}</button>`
+    : `<strong>${esc(fallbackName)}</strong>`;
+  return `<article class="repo-attention-row${live ? ' live' : ''}">
+    <div class="repo-attention-main">${title}<span>${esc(row.location.computer || 'Computer')}</span></div>
+    <div class="mono repo-attention-path" title="${esc(row.location.folder)}">${esc(row.location.folder)}</div>
+    <div class="repo-attention-git">${branch}${repoAttentionBadges(row)}</div>
+    <small class="repo-attention-seen">${live ? 'relay locale live' : (row.report.local_relay ? 'ultimo relay locale' : 'snapshot server')} · visto ${esc(relTime(seen))}</small>
+  </article>`;
+}
+function repoAttentionSection(rows) {
+  const hasReports = projects.some(p => (p.locations || []).some(l => {
+    const rep = agentReportFor(l, 'git-status');
+    return rep && rep.data && !rep.data.missing && !rep.data.error;
+  }));
+  if (!rows.length && !hasReports) return '';
+  const liveCount = rows.filter(row => row.report.local_relay && relayOnline).length;
+  return `<section class="repo-attention"><div class="hub-section-head"><div><h2>Repository da allineare</h2><p>${rows.length ? rows.length + ' repository con commit non pushati o modifiche non committate' : 'Nessun repository con commit non pushati o modifiche non committate'}</p></div><span class="relay-state${liveCount ? ' online' : ''}">${liveCount ? 'relay locale attivo' : 'dati dal server'}</span></div>
+    <div class="repo-attention-list">${rows.map(repoAttentionRow).join('') || '<p class="hub-empty">Tutti i repository osservati sono allineati al proprio remote.</p>'}</div>
+  </section>`;
+}
 function renderHome(host, tasks, matching, prefs) {
   const today = isoToday(), week = isoAfter(7);
   const open = tasks.filter(t => !+t.done);
@@ -74,7 +151,8 @@ function renderHome(host, tasks, matching, prefs) {
   const pins = prefs.pins || [];
   const shortlist = projects.filter(p => matching.has(p.id)).sort((a,b) => Number(pins.includes(b.id)) - Number(pins.includes(a.id))).slice(0, 4);
   const max = Math.max(1, ...windows.map(([, , rows]) => rows.length));
-  host.innerHTML = `<div class="command-layout">
+  const attention = repoAttentionEntries(null);
+  host.innerHTML = `${repoAttentionSection(attention)}<div class="command-layout">
     <section class="command-agenda"><div class="hub-section-head"><div><h2>Da fare</h2><p>${open.length} task aperti nei progetti a cui hai accesso</p></div></div>
       <div class="agenda-tabs" role="group" aria-label="Scadenze">
         ${[['due','Entro 7 giorni'], ...windows, ['undated','Senza data'], ['all','Tutti']].map(([key,label]) => `<button type="button" aria-pressed="${key === agendaFilter}" onclick="setAgenda('${key}')">${label}${key === 'late' && windows[0][2].length ? ` <b class="urgent">${windows[0][2].length}</b>` : ''}</button>`).join('')}

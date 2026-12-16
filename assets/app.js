@@ -137,6 +137,189 @@ async function load() {
   try { agentState = await api('agent-state'); } catch(e) { agentState = []; }
   render();
   refreshNotifications();
+  startLocalRelay();
+}
+
+/* ---------- relay locale dell'agent ---------- */
+function localRelayEndpoints() {
+  const ports = new Set([8797]);
+  for (const row of agentState) {
+    const port = +(row.kind === 'heartbeat' && row.data ? row.data.relay_port : 0);
+    if (port > 0 && port < 65536) ports.add(port);
+  }
+  return [...ports].flatMap(port => [
+    'http://127.0.0.1:' + port + '/reports',
+    'http://localhost:' + port + '/reports'
+  ]);
+}
+let relayStarted = false, relayBusy = false, relayOnline = false, relayTimer = 0,
+    relayFingerprint = '';
+
+function canonicalValue(value) {
+  if (Array.isArray(value)) return value.map(canonicalValue);
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.keys(value).sort().map(key => [key, canonicalValue(value[key])]));
+  }
+  return value ?? null;
+}
+function canonicalJson(value) {
+  return JSON.stringify(canonicalValue(value));
+}
+function normRepoPath(path) {
+  return String(path || '').replace(/\/+$/, '');
+}
+function relayRowKey(row) {
+  return [+row.computer_id, row.kind, normRepoPath(row.path)].join('|');
+}
+function inferComputerId(path) {
+  const wanted = normRepoPath(path);
+  for (const p of projects) {
+    const location = (p.locations || []).find(l => normRepoPath(l.folder) === wanted);
+    if (location) return +location.computer_id || 0;
+  }
+  return 0;
+}
+function relayPayloadComputerId(payload) {
+  const direct = +(payload.agent?.computer_id || 0);
+  if (direct) return direct;
+  const name = String(payload.agent?.name || '').toLocaleLowerCase();
+  return +(computers.find(c => String(c.name || '').toLocaleLowerCase() === name)?.id || 0);
+}
+function buildRelayRows(payload) {
+  const relayComputerId = relayPayloadComputerId(payload);
+  const now = new Date().toISOString();
+  return (payload.reports || []).flatMap(report => {
+    const isHeartbeat = report.kind === 'heartbeat';
+    if (!isHeartbeat && (!['git-status', 'git-log'].includes(report.kind) || !report.path)) return [];
+    const computerId = relayComputerId || (report.path ? inferComputerId(report.path) : 0);
+    if (!computerId) return [];
+    return [{
+      computer_id: computerId,
+      kind: report.kind,
+      path: report.path ? String(report.path) : null,
+      data: report.data || {},
+      observed_at: report.observed_at || now,
+      received_at: report.observed_at || now,
+      local_relay: true
+    }];
+  });
+}
+function relayRowsFingerprint(rows) {
+  return rows.map(row => canonicalJson([row.computer_id, row.kind, normRepoPath(row.path), row.data]))
+    .sort().join('\n');
+}
+function mergeRelayRows(rows, relayComputerId) {
+  const keys = new Set(rows.map(relayRowKey));
+  const computerIds = new Set(rows.map(row => +row.computer_id));
+  if (relayComputerId) computerIds.add(relayComputerId);
+  const before = agentState.length;
+  agentState = agentState.filter(row => !computerIds.has(+row.computer_id) || keys.has(relayRowKey(row)));
+  let changed = agentState.length !== before;
+  for (const row of rows) {
+    const key = relayRowKey(row);
+    const index = agentState.findIndex(existing => relayRowKey(existing) === key);
+    if (index >= 0) {
+      const current = agentState[index];
+      if (!current.local_relay || canonicalJson(current.data) !== canonicalJson(row.data)) changed = true;
+      agentState[index] = {...current, ...row};
+    } else {
+      agentState.push(row);
+      changed = true;
+    }
+  }
+  return changed;
+}
+function renderLocalRelayUpdate() {
+  render();
+  const detailId = +($('#detailModal').dataset.projectId || 0);
+  if ($('#detailModal').classList.contains('open') && detailId) detail(detailId);
+}
+function applyLocalRelay(payload) {
+  const relayComputerId = relayPayloadComputerId(payload);
+  const rows = buildRelayRows(payload);
+  const fingerprint = relayRowsFingerprint(rows);
+  const changed = mergeRelayRows(rows, relayComputerId);
+  if (changed || fingerprint !== relayFingerprint) renderLocalRelayUpdate();
+  relayFingerprint = fingerprint;
+}
+async function fetchRelayJson(url, timeoutMs = 1400) {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const response = await fetch(url, {cache:'no-store', signal:controller.signal, mode:'cors', targetAddressSpace:'loopback'});
+    if (!response.ok) throw new Error('relay non disponibile');
+    return await response.json();
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+async function pollLocalRelay() {
+  if (relayBusy) return;
+  relayBusy = true;
+  let payload = null;
+  for (const endpoint of localRelayEndpoints()) {
+    try {
+      const candidate = await fetchRelayJson(endpoint);
+      if (candidate?.ok && Array.isArray(candidate.reports)) {
+        payload = candidate;
+        break;
+      }
+    } catch(e) {}
+  }
+  relayBusy = false;
+  relayOnline = !!payload;
+  if (payload?.generated_at) applyLocalRelay(payload);
+  clearTimeout(relayTimer);
+  relayTimer = setTimeout(pollLocalRelay, relayOnline ? 2500 : 10000);
+}
+async function loopbackPermissionState() {
+  if (!navigator.permissions?.query) return 'unknown';
+  try {
+    const status = await navigator.permissions.query({name:'loopback-network'});
+    if (!status.onchange) {
+      status.onchange = () => {
+        if (status.state === 'granted') {
+          $('#relayAccess')?.remove();
+          pollLocalRelay();
+        }
+      };
+    }
+    return status.state;
+  } catch(e) {
+    return 'unknown';
+  }
+}
+function showRelayAccessControl() {
+  if ($('#relayAccess')) return;
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.id = 'relayAccess';
+  button.className = 'relay-access';
+  button.innerHTML = '<strong>Attiva aggiornamento live</strong><span>Consenti al browser di leggere il relay Git locale di questa macchina.</span>';
+  button.onclick = async () => {
+    button.classList.add('busy');
+    await pollLocalRelay();
+    button.classList.remove('busy');
+    if (relayOnline) button.remove();
+    else {
+      const state = await loopbackPermissionState();
+      button.querySelector('span').textContent = state === 'denied'
+        ? 'Accesso locale negato: riattivalo dalle impostazioni del sito del browser.'
+        : 'Relay non raggiungibile: verifica che l\'agent sia installato e attivo su questa macchina.';
+    }
+  };
+  document.body.append(button);
+}
+async function startLocalRelay() {
+  if (relayStarted) return;
+  relayStarted = true;
+  const permission = await loopbackPermissionState();
+  if (permission === 'prompt') {
+    showRelayAccessControl();
+    return;
+  }
+  if (permission === 'denied') return;
+  pollLocalRelay();
 }
 
 /* ---------- project ordering ---------- */
@@ -253,15 +436,13 @@ function repoCard(l, pid, canEdit) {
   const hasAgent = c && +c.has_agent;
   let meta = '';
   if (d) {
-    const ahead = +d.ahead || 0, behind = +d.behind || 0;
+    const ahead = +(d.unpushed ?? d.ahead) || 0, behind = +d.behind || 0;
     const staged = +d.staged || 0, unstaged = +d.unstaged || 0, untracked = +d.untracked || 0;
     meta = '<div class="repo-meta">' +
       (d.branch ? `<span class="git-badge branch">${esc(d.branch)}</span>` : '') +
-      (d.upstream
-        ? (ahead + behind > 0
-          ? `<span class="git-badge sync" title="${ahead} commit in più · ${behind} commit indietro rispetto a ${esc(d.upstream)}">↑${ahead} ↓${behind}</span>`
-          : '<span class="git-badge ok">allineato</span>')
-        : '') +
+      (ahead + behind > 0
+        ? `<span class="git-badge sync" title="${ahead} commit non pushati · ${behind} commit indietro rispetto a ${esc(d.upstream || 'remote')}">↑${ahead} ↓${behind}</span>`
+        : (d.upstream ? '<span class="git-badge ok">allineato</span>' : '')) +
       `<span class="git-badge ${staged ? 'warn' : 'muted'}" title="File in staging">staging ${staged}</span>` +
       (unstaged ? `<span class="git-badge warn">modifiche ${unstaged}</span>` : '') +
       (untracked ? `<span class="git-badge warn">nuovi ${untracked}</span>` : '') +
@@ -407,8 +588,10 @@ async function installAgent(cid) {
     const roots = [...new Set(projects.flatMap(p => (p.locations || [])
       .filter(l => +l.computer_id === +c.id).map(l => l.folder)))];
     const hub = location.origin + location.pathname;
-    const cmd = 'curl -fsSL "' + hub + '?api=agent-install" | HUB_URL="' + hub + '" HUB_TOKEN="' + t.token + '"' +
-      (roots.length ? ' HUB_ROOTS="' + roots.join(',') + '"' : '') + ' sh';
+    const shq = value => "'" + String(value).replace(/'/g, "'\\''") + "'";
+    const cmd = 'curl -fsSL ' + shq(hub + '?api=agent-install') + ' | HUB_URL=' + shq(hub) + ' HUB_TOKEN=' + shq(t.token) +
+      ' HUB_COMPUTER_ID=' + shq(c.id) +
+      (roots.length ? ' HUB_ROOTS=' + shq(roots.join(',')) : '') + ' sh';
     try {
       await navigator.clipboard.writeText(cmd);
       notice('Comando di installazione copiato — incollalo nel terminale di ' + c.name);
