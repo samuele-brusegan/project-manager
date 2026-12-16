@@ -19,9 +19,12 @@ HUB_ROOTS is a comma-separated list of repository paths or parent directories to
 from __future__ import annotations
 
 import datetime as dt
+import hmac
 import json
 import os
 import re
+import secrets
+import signal
 import subprocess
 import sys
 import threading
@@ -32,7 +35,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse
 
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 TIMEOUT = 8
 DEFAULT_SERVER_INTERVAL = 300
 DEFAULT_LOCAL_INTERVAL = 3
@@ -368,7 +371,66 @@ def origin_matches_hub(cfg: dict[str, str], origin: str) -> bool:
     return candidate_port == hub_port
 
 
-def make_relay_handler(cfg: dict[str, str], state: RelayState, intervals: dict[str, int], on_reports=None):
+def schedule_watch_restart(script: Path) -> bool:
+    """Restart the watch process after the HTTP response has been flushed."""
+    if not hasattr(os, "fork"):
+        return False
+    parent_pid = os.getpid()
+    args = [sys.executable, str(script), "watch", *sys.argv[2:]]
+    try:
+        pid = os.fork()
+    except OSError:
+        return False
+    if pid != 0:
+        return True
+    try:
+        os.setsid()
+        os.closerange(3, 4096)
+        time.sleep(1)
+        try:
+            os.kill(parent_pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        time.sleep(0.5)
+        os.execv(args[0], args)
+    except BaseException:
+        os._exit(1)
+    return True
+
+
+def update_agent_installation(cfg: dict[str, str]) -> dict:
+    """Download the current agent from the hub, validate it and restart watch."""
+    hub_url = cfg.get("HUB_URL", "").rstrip("/")
+    if not hub_url:
+        raise RuntimeError("HUB_URL non configurato")
+    script = Path(__file__).resolve()
+    request = urllib.request.Request(
+        hub_url + "?api=agent-source",
+        headers={"User-Agent": "project-hub-agent/" + VERSION},
+    )
+    with urllib.request.urlopen(request, timeout=20) as response:
+        source = response.read()
+    if len(source) < 1000 or b'VERSION = "' not in source:
+        raise RuntimeError("sorgente agent scaricato non valido")
+    compile(source, str(script), "exec")
+    current = script.read_bytes()
+    changed = source != current
+    if changed:
+        backup = script.with_name(script.name + ".bak")
+        backup.write_bytes(current)
+        temporary = script.with_name(script.name + ".tmp")
+        temporary.write_bytes(source)
+        os.chmod(temporary, script.stat().st_mode & 0o777)
+        os.replace(temporary, script)
+    restarted = schedule_watch_restart(script)
+    return {
+        "changed": changed,
+        "restart_scheduled": restarted,
+        "version_before": VERSION,
+    }
+
+
+def make_relay_handler(cfg: dict[str, str], state: RelayState, intervals: dict[str, int], on_reports=None, on_update=None, update_token: str = ""):
     class RelayHandler(BaseHTTPRequestHandler):
         server_version = "ProjectHubRelay/" + VERSION
 
@@ -394,8 +456,8 @@ def make_relay_handler(cfg: dict[str, str], state: RelayState, intervals: dict[s
         def do_OPTIONS(self) -> None:  # noqa: N802 - stdlib handler API
             self.send_response(204)
             self.cors_headers()
-            self.send_header("Access-Control-Allow-Methods", "GET, OPTIONS")
-            self.send_header("Access-Control-Allow-Headers", "Content-Type")
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Project-Hub-Relay-Token")
             self.send_header("Access-Control-Max-Age", "600")
             if self.headers.get("Access-Control-Request-Private-Network", "").lower() == "true":
                 self.send_header("Access-Control-Allow-Private-Network", "true")
@@ -420,19 +482,43 @@ def make_relay_handler(cfg: dict[str, str], state: RelayState, intervals: dict[s
                         "agent": agent_info(cfg),
                         "generated_at": state.generated_at,
                         "intervals": intervals,
+                        "update_token": update_token,
                         "reports": state.snapshot(),
                     }
                 )
                 return
             self.send_json({"error": "not found"}, 404)
 
+        def do_POST(self) -> None:  # noqa: N802 - stdlib handler API
+            path = urlparse(self.path).path
+            if path != "/update":
+                self.send_json({"error": "not found"}, 404)
+                return
+            origin = self.headers.get("Origin", "")
+            if origin and not origin_matches_hub(cfg, origin):
+                self.send_json({"error": "origine non autorizzata"}, 403)
+                return
+            supplied = self.headers.get("X-Project-Hub-Relay-Token", "")
+            if not update_token or not hmac.compare_digest(supplied, update_token):
+                self.send_json({"error": "token relay non valido"}, 403)
+                return
+            if not on_update:
+                self.send_json({"error": "aggiornamento non disponibile"}, 503)
+                return
+            try:
+                result = on_update()
+            except Exception as error:
+                self.send_json({"error": str(error)}, 500)
+                return
+            self.send_json({"ok": True, "update": result})
+
     return RelayHandler
 
 
-def start_relay(cfg: dict[str, str], state: RelayState, intervals: dict[str, int], on_reports=None) -> ThreadingHTTPServer:
+def start_relay(cfg: dict[str, str], state: RelayState, intervals: dict[str, int], on_reports=None, on_update=None, update_token: str = "") -> ThreadingHTTPServer:
     bind = cfg.get("HUB_RELAY_BIND") or "127.0.0.1"
     port = int_cfg(cfg, "HUB_RELAY_PORT", DEFAULT_RELAY_PORT)
-    server = ThreadingHTTPServer((bind, port), make_relay_handler(cfg, state, intervals, on_reports))
+    server = ThreadingHTTPServer((bind, port), make_relay_handler(cfg, state, intervals, on_reports, on_update, update_token))
     thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.5}, daemon=True)
     thread.start()
     print(f"agent: relay locale su http://{bind}:{port}/reports", file=sys.stderr)
@@ -479,8 +565,24 @@ def watch(cfg: dict[str, str], server_interval: int, local_interval: int) -> Non
         threading.Thread(target=run_scan, daemon=True).start()
         return scan_done
 
+    update_token = secrets.token_urlsafe(24)
+    update_lock = threading.Lock()
+    update_state = {"running": False, "finished_at": 0.0}
+
+    def request_update() -> dict:
+        with update_lock:
+            if update_state["running"] or time.time() - float(update_state["finished_at"]) < 15:
+                raise RuntimeError("aggiornamento già in corso")
+            update_state["running"] = True
+        try:
+            return update_agent_installation(cfg)
+        finally:
+            with update_lock:
+                update_state["running"] = False
+                update_state["finished_at"] = time.time()
+
     try:
-        start_relay(cfg, state, intervals, request_scan)
+        start_relay(cfg, state, intervals, request_scan, request_update, update_token)
     except OSError as error:
         print(f"agent: relay locale non avviato ({error}); continuo con i report al server", file=sys.stderr)
 

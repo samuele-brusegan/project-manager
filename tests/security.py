@@ -15,6 +15,8 @@ import urllib.request
 root = pathlib.Path(__file__).resolve().parent.parent
 with tempfile.TemporaryDirectory() as tmp:
     shutil.copy(root / 'index.php', tmp)
+    pathlib.Path(tmp, 'agent').mkdir()
+    shutil.copy(root / 'agent' / 'agent.py', pathlib.Path(tmp, 'agent'))
     pathlib.Path(tmp, 'data').mkdir(mode=0o777)
     with socket.socket() as sock:
         sock.bind(('127.0.0.1', 0))
@@ -77,6 +79,8 @@ with tempfile.TemporaryDirectory() as tmp:
         assert call(a, 'login', {'email':'a@example.test', 'password':'nuovapassword'}, fresh).get('ok')
         assert call(b, 'session')['user']['name'] == 'B'
         csrf = call(a, 'session')['csrf']
+        version = call(a, 'agent-version')['version']
+        assert version and all(part.isdigit() for part in version.split('.')), version
         computer = call(a, 'computers')[0]['id']
         agent_token = call(a, 'agent-token-create', {'computer_id':computer}, csrf)['token']
         auth = {'Authorization':'Bearer ' + agent_token}

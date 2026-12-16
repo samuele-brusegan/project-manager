@@ -198,6 +198,7 @@ body.light .card-menu .delete-link{color:var(--red)}
 .port-link:hover{text-decoration:underline}
 .port-actions{display:flex;align-items:center;gap:8px;margin-top:auto;flex-wrap:wrap}
 .port-actions .secondary{flex:1 1 40%;background:none;border-color:var(--sheet-line);color:var(--sheet-mut);padding:7px 10px;font-size:12px}
+.port-actions .primary{flex:1 1 100%;padding:7px 10px;font-size:12px}
 .port-actions .secondary:hover{color:var(--sheet-fg);border-color:var(--sheet-mut)}
 .port-remove{width:28px;height:28px;flex:none;border-radius:3px;color:var(--sheet-mut);font-size:15px}
 .port-remove:hover{background:#00000010;color:var(--red)}
@@ -240,6 +241,7 @@ body.light .task-center-item{box-shadow:0 6px 20px #6b5f4720}
 .computer-card{background:var(--sheet);color:var(--sheet-fg);border-radius:4px;padding:18px;box-shadow:var(--shadow)}
 .port-tag{display:inline-block;font:500 10.5px var(--mono);letter-spacing:.12em;text-transform:uppercase;border:1.5px solid var(--green);color:var(--green);border-radius:2px;padding:3px 9px;transform:rotate(-2deg);margin-bottom:10px}
 .port-tag.stale{border-color:var(--amber);color:var(--amber)}
+.agent-update-badge{display:inline-block;margin:0 0 8px;font:600 10.5px var(--mono);color:var(--amber);border:1px solid var(--amber);border-radius:999px;padding:2px 8px}
 .computer-card h3{font-size:15px;margin-bottom:4px}
 .computer-card p{margin:0 0 12px;font:400 11.5px var(--mono);color:var(--sheet-mut)}
 

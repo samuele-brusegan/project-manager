@@ -3,7 +3,7 @@
 document.head.insertAdjacentHTML('beforeend', '<link rel="icon" type="image/svg+xml" href="assets/favicon.svg">');
 
 let projects = [], currentUser = null, registerMode = false, currentView = 'overview',
-    computers = [], agentState = [], githubPreviewUrl = '', csrfToken = '';
+    computers = [], agentState = [], githubPreviewUrl = '', csrfToken = '', agentLatestVersion = '';
 
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#039;'}[m]));
@@ -135,6 +135,7 @@ async function load() {
   projects = await api('list');
   try { computers = await api('computers'); } catch(e) { computers = []; }
   try { agentState = await api('agent-state'); } catch(e) { agentState = []; }
+  try { agentLatestVersion = (await api('agent-version')).version || ''; } catch(e) { agentLatestVersion = ''; }
   render();
   refreshNotifications();
   startLocalRelay();
@@ -153,7 +154,8 @@ function localRelayEndpoints() {
   ]);
 }
 let relayStarted = false, relayBusy = false, relayOnline = false, relayTimer = 0,
-    relayFingerprint = '';
+    relayFingerprint = '', relayEndpoint = '', relayUpdateToken = '', activeRelayComputerId = 0,
+    agentUpdateBusy = false;
 
 function canonicalValue(value) {
   if (Array.isArray(value)) return value.map(canonicalValue);
@@ -262,6 +264,9 @@ async function pollLocalRelay() {
       const candidate = await fetchRelayJson(endpoint);
       if (candidate?.ok && Array.isArray(candidate.reports)) {
         payload = candidate;
+        relayEndpoint = endpoint.slice(0, -'/reports'.length);
+        relayUpdateToken = String(candidate.update_token || '');
+        activeRelayComputerId = relayPayloadComputerId(candidate);
         break;
       }
     } catch(e) {}
@@ -376,11 +381,36 @@ function selectMachine(id) {
   renderMap();
   $('#mapMachine').focus();
 }
+function heartbeatFor(computerId) {
+  return agentState.find(row => +row.computer_id === +computerId && row.kind === 'heartbeat');
+}
+function agentVersionFor(computerId) {
+  return String(heartbeatFor(computerId)?.data?.version || '');
+}
+function versionNewer(latest, current) {
+  const parse = value => String(value || '').split(/[^0-9]+/).filter(Boolean).map(Number);
+  const a = parse(latest), b = parse(current);
+  for (let i = 0; i < Math.max(a.length, b.length); i++) {
+    const diff = (a[i] || 0) - (b[i] || 0);
+    if (diff) return diff > 0;
+  }
+  return false;
+}
+function agentUpdateAvailable(computerId) {
+  const computer = computers.find(c => +c.id === +computerId);
+  if (!computer || (!+computer.has_agent && !heartbeatFor(computerId))) return false;
+  const current = agentVersionFor(computerId);
+  return !!(agentLatestVersion && (!current || versionNewer(agentLatestVersion, current)));
+}
+function canLiveUpdateComputer(computerId) {
+  return !!(relayOnline && relayEndpoint && relayUpdateToken && +activeRelayComputerId === +computerId);
+}
 function agentTag(c, inUse) {
   if (c.last_seen_at) {
     const seen = new Date(String(c.last_seen_at).replace(' ', 'T') + 'Z').getTime();
     const fresh = Number.isFinite(seen) && Date.now() - seen < 86400000;
-    return {stale: !fresh, text: 'agent · ' + relTime(c.last_seen_at)};
+    const version = agentVersionFor(c.id);
+    return {stale: !fresh, text: 'agent' + (version ? ' v' + version : '') + ' · ' + relTime(c.last_seen_at)};
   }
   if (+c.has_agent) return {stale: true, text: 'agent in attesa'};
   return {stale: !inUse, text: inUse ? 'in uso' : 'libero'};
@@ -394,11 +424,14 @@ function renderComputers(host, selected = 0) {
       ? '<div class="computers-grid">' + visible.map(c => {
           const m = moorings(c);
           const ag = agentTag(c, m.length);
-          return `<article class="computer-card"><span class="port-tag${ag.stale ? ' stale' : ''}">${ag.text}</span>
+          const updateAvailable = agentUpdateAvailable(c.id);
+          const liveUpdate = canLiveUpdateComputer(c.id);
+          return `<article class="computer-card"><span class="port-tag${ag.stale ? ' stale' : ''}">${esc(ag.text)}</span>
             <h3>${esc(c.name)}</h3>
+            ${updateAvailable ? `<span class="agent-update-badge">v${esc(agentLatestVersion)} disponibile${liveUpdate ? ' · aggiornamento diretto' : ''}</span>` : ''}
             ${m.length ? '<ul class="port-ormeggi">' + m.map(({p, l}) => `<li><button type="button" class="port-link" onclick="detail(${p.id})">${esc(p.name)}</button><span class="mono">${esc(l.folder)}</span></li>`).join('') + '</ul>'
                        : '<p>Nessun progetto associato.</p>'}
-            <div class="port-actions"><button type="button" class="secondary" onclick="moorToPort(${c.id})">Associa progetto</button><button type="button" class="secondary" onclick="installAgent(${c.id})">Installa agent</button><button type="button" class="port-remove" aria-label="Rimuovi ${esc(c.name)}" onclick="removeComputer(${c.id})">×</button></div>
+            <div class="port-actions"><button type="button" class="secondary" onclick="moorToPort(${c.id})">Associa progetto</button>${updateAvailable ? `<button type="button" class="primary" onclick="updateAgent(${c.id})">${liveUpdate ? 'Aggiorna ora' : 'Copia aggiornamento'}</button>` : ''}<button type="button" class="secondary" onclick="installAgent(${c.id})">Copia installazione</button><button type="button" class="port-remove" aria-label="Rimuovi ${esc(c.name)}" onclick="removeComputer(${c.id})">×</button></div>
           </article>`;
         }).join('') + '</div>'
       : '<div class="empty"><svg class="empty-mark" viewBox="0 0 48 48"><rect x="6" y="14" width="36" height="20" rx="2"/><path d="M14 40h20M24 34v6"/></svg><h3>Nessun computer registrato</h3><p>Una macchina è un PC o server dove vivono i tuoi progetti. Registrala, poi associ i percorsi locali.</p><button type="button" class="primary" onclick="addComputer()">＋ Registra la prima macchina</button></div>');
@@ -580,27 +613,75 @@ async function addComputer() {
   try { await api('computer', {name: typeof v === 'string' ? v : v.name}); await load(); notice('Computer registrato'); }
   catch(e) { notice(e.message, true); }
 }
+async function updateAgent(cid) {
+  const c = computers.find(x => +x.id === +cid);
+  if (!c) return;
+  if (!canLiveUpdateComputer(cid)) {
+    await copyAgentUpdate(cid);
+    return;
+  }
+  if (agentUpdateBusy) return;
+  agentUpdateBusy = true;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 25000);
+  try {
+    notice('Aggiornamento agent avviato su ' + c.name + '…');
+    const response = await fetch(relayEndpoint + '/update', {
+      method: 'POST', mode: 'cors', cache: 'no-store', signal: controller.signal,
+      headers: {'X-Project-Hub-Relay-Token': relayUpdateToken},
+      targetAddressSpace: 'loopback'
+    });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok || result.error) throw new Error(result.error || 'aggiornamento non riuscito');
+    relayOnline = false;
+    render();
+    notice(result.update?.changed
+      ? 'Agent aggiornato: riavvio in corso su ' + c.name
+      : 'Agent già aggiornato: riavvio in corso su ' + c.name);
+    clearTimeout(relayTimer);
+    relayTimer = setTimeout(pollLocalRelay, 2500);
+    setTimeout(() => load().catch(() => {}), 7000);
+  } catch(e) {
+    notice(e.message || 'Aggiornamento agent non riuscito', true);
+  } finally {
+    clearTimeout(timeout);
+    agentUpdateBusy = false;
+  }
+}
+function shellQuote(value) {
+  return "'" + String(value).replace(/'/g, "'\\''") + "'";
+}
+function agentInstallCommand(c, token = '') {
+  const roots = [...new Set(projects.flatMap(p => (p.locations || [])
+    .filter(l => +l.computer_id === +c.id).map(l => l.folder)))];
+  const hub = location.origin + location.pathname;
+  return 'curl -fsSL ' + shellQuote(hub + '?api=agent-install') + ' | HUB_URL=' + shellQuote(hub) +
+    (token ? ' HUB_TOKEN=' + shellQuote(token) : '') +
+    ' HUB_COMPUTER_ID=' + shellQuote(c.id) +
+    (roots.length ? ' HUB_ROOTS=' + shellQuote(roots.join(',')) : '') + ' sh';
+}
+async function copyAgentCommand(c, cmd, action) {
+  try {
+    await navigator.clipboard.writeText(cmd);
+    notice('Comando di ' + action + ' copiato — incollalo nel terminale di ' + c.name);
+  } catch(e) {
+    await uiPrompt({title:(action === 'aggiornamento' ? 'Aggiorna' : 'Installa') + ' agent · ' + c.name,
+      message:'Sul computer ' + c.name + ' esegui questo comando una tantum (richiede curl e python3):',
+      fields:[{name:'cmd', label:'Comando', value:cmd, readonly:true}],
+      confirm:'Ho copiato'});
+  }
+}
+async function copyAgentUpdate(cid) {
+  const c = computers.find(x => +x.id === +cid);
+  if (!c) return;
+  await copyAgentCommand(c, agentInstallCommand(c), 'aggiornamento');
+}
 async function installAgent(cid) {
   const c = computers.find(x => +x.id === +cid);
   if (!c) return;
   try {
     const t = await api('agent-token-create', {computer_id: c.id});
-    const roots = [...new Set(projects.flatMap(p => (p.locations || [])
-      .filter(l => +l.computer_id === +c.id).map(l => l.folder)))];
-    const hub = location.origin + location.pathname;
-    const shq = value => "'" + String(value).replace(/'/g, "'\\''") + "'";
-    const cmd = 'curl -fsSL ' + shq(hub + '?api=agent-install') + ' | HUB_URL=' + shq(hub) + ' HUB_TOKEN=' + shq(t.token) +
-      ' HUB_COMPUTER_ID=' + shq(c.id) +
-      (roots.length ? ' HUB_ROOTS=' + shq(roots.join(',')) : '') + ' sh';
-    try {
-      await navigator.clipboard.writeText(cmd);
-      notice('Comando di installazione copiato — incollalo nel terminale di ' + c.name);
-    } catch(e) {
-      await uiPrompt({title:'Installa agent · ' + c.name,
-        message:'Sul computer ' + c.name + ' esegui questo comando una tantum (richiede curl e python3):',
-        fields:[{name:'cmd', label:'Comando', value:cmd, readonly:true}],
-        confirm:'Ho copiato'});
-    }
+    await copyAgentCommand(c, agentInstallCommand(c, t.token), 'installazione');
   } catch(e) { notice(e.message, true); }
 }
 async function removeComputer(id) {
