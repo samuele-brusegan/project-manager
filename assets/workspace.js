@@ -7,7 +7,8 @@ const hubIcons = {
   people:'<circle cx="6" cy="5" r="2"/><path d="M2 13v-1a4 4 0 0 1 8 0v1m1-10a2 2 0 0 1 0 4m1 2a4 4 0 0 1 2 4"/>',
   edit:'<path d="m3 11 8-8 2 2-8 8H3zM9 5l2 2"/>',
   clock:'<circle cx="8" cy="8" r="6"/><path d="M8 5v3l2 1"/>',
-  git:'<circle cx="4.5" cy="4" r="2"/><circle cx="4.5" cy="12" r="2"/><circle cx="11.5" cy="5.5" r="2"/><path d="M4.5 6v4M11.5 7.5c0 2.5-3.5 2.5-5.2 3.7"/>'
+  git:'<circle cx="4.5" cy="4" r="2"/><circle cx="4.5" cy="12" r="2"/><circle cx="11.5" cy="5.5" r="2"/><path d="M4.5 6v4M11.5 7.5c0 2.5-3.5 2.5-5.2 3.7"/>',
+  branch:'<circle cx="4.5" cy="4" r="2"/><circle cx="4.5" cy="12" r="2"/><circle cx="11.5" cy="4" r="2"/><path d="M4.5 6v4c0 2.5 3.2 2.8 5.4 3"/>'
 };
 function hubIcon(name) {
   return '<svg viewBox="0 0 16 16" aria-hidden="true">' + hubIcons[name] + '</svg>';
@@ -70,7 +71,9 @@ function repoAttentionEntries(matching) {
     const changes = staged + unstaged + untracked;
     const dirty = !!d.dirty || changes > 0;
     if (!unpushed && !dirty) return null;
-    return {project, location, report:rep, data:d, unpushed, behind, staged, unstaged, untracked, changes, dirty};
+    const has_diff_stats = d.additions !== undefined || d.deletions !== undefined;
+    return {project, location, report:rep, data:d, unpushed, behind, staged, unstaged, untracked,
+      changes, dirty, has_diff_stats, additions:+d.additions || 0, deletions:+d.deletions || 0};
   };
   for (const p of projects) {
     if (matching && !matching.has(p.id)) continue;
@@ -100,28 +103,34 @@ function repoAttentionEntries(matching) {
     b.changes - a.changes ||
     label(a).localeCompare(label(b)));
 }
-function repoAttentionBadges(row) {
+function repoAttentionChanges(row) {
   const details = [];
   if (row.staged) details.push(row.staged + ' in staging');
   if (row.unstaged) details.push(row.unstaged + ' modificati');
   if (row.untracked) details.push(row.untracked + ' nuovi');
+  if (row.has_diff_stats) {
+    const title = [details.join(' · '), row.additions + ' righe aggiunte', row.deletions + ' righe eliminate'].filter(Boolean).join(' · ');
+    return `<span class="repo-diff" title="${esc(title)}"><b class="add">+${row.additions}</b><b class="del">-${row.deletions}</b></span>`;
+  }
+  return row.dirty ? `<span class="git-badge warn" title="${esc(details.join(' · ') || 'modifiche non committate')}">${row.changes ? row.changes + ' modifiche non committate' : 'modifiche non committate'}</span>` : '';
+}
+function repoAttentionBadges(row) {
   return (row.unpushed ? `<span class="git-badge sync" title="${row.unpushed} commit presenti in locale ma non sui remote">↑${row.unpushed} commit non pushati</span>` : '') +
-    (row.dirty ? `<span class="git-badge warn" title="${esc(details.join(' · ') || 'modifiche non committate')}">${row.changes ? row.changes + ' modifiche non committate' : 'modifiche non committate'}</span>` : '') +
     (row.behind ? `<span class="git-badge muted" title="Il remote ha commit che mancano in locale">↓${row.behind} dal remote</span>` : '');
 }
 function repoAttentionRow(row) {
   const live = !!row.report.local_relay && relayOnline;
-  const branch = row.data.branch ? `<span class="git-badge branch">${esc(row.data.branch)}</span>` : '';
+  const branch = row.data.branch ? `<span class="repo-branch">${hubIcon('branch')}<span>${esc(row.data.branch)}</span></span>` : '';
   const seen = row.report.observed_at || row.report.received_at;
   const fallbackName = normRepoPath(row.location.folder).split('/').pop() || row.location.folder;
   const title = row.project
     ? `<button type="button" onclick="detail(${row.project.id})">${esc(row.project.name)}</button>`
     : `<strong>${esc(fallbackName)}</strong>`;
-  return `<article class="repo-attention-row${live ? ' live' : ''}">
-    <div class="repo-attention-main">${title}<span>${esc(row.location.computer || 'Computer')}</span></div>
-    <div class="mono repo-attention-path" title="${esc(row.location.folder)}">${esc(row.location.folder)}</div>
-    <div class="repo-attention-git">${branch}${repoAttentionBadges(row)}</div>
-    <small class="repo-attention-seen">${live ? 'relay locale live' : (row.report.local_relay ? 'ultimo relay locale' : 'snapshot server')} · visto ${esc(relTime(seen))}</small>
+  const source = live ? 'relay locale live' : (row.report.local_relay ? 'ultimo relay locale' : 'snapshot server');
+  return `<article class="repo-attention-card${live ? ' live' : ''}">
+    <div class="repo-card-top"><div class="repo-card-title">${title}<span>${esc(row.location.computer || 'Computer')}</span></div><small class="repo-card-seen">${esc(source)} · visto ${esc(relTime(seen))}</small></div>
+    <div class="repo-card-path mono" title="${esc(row.location.folder)}">${esc(row.location.folder)}</div>
+    <div class="repo-card-meta">${branch}${repoAttentionChanges(row)}${repoAttentionBadges(row)}</div>
   </article>`;
 }
 function repoAttentionSection(rows) {

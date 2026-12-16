@@ -25,6 +25,7 @@ import os
 import re
 import secrets
 import signal
+import stat as stat_module
 import subprocess
 import sys
 import threading
@@ -35,7 +36,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse
 
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 TIMEOUT = 8
 DEFAULT_SERVER_INTERVAL = 300
 DEFAULT_LOCAL_INTERVAL = 3
@@ -152,6 +153,7 @@ def git_status(root: str) -> dict | None:
         unpushed = int(git(path, "rev-list", "HEAD", "--not", "--remotes", "--count") or "0")
     except Exception:
         pass
+    additions, deletions = git_diff_stats(path)
     last_hash, subject, commit_date = "", "", ""
     try:
         last_hash, _, rest = git(path, "log", "-1", "--format=%h|%s|%cI").partition("|")
@@ -170,12 +172,63 @@ def git_status(root: str) -> dict | None:
             "staged": staged,
             "unstaged": unstaged,
             "untracked": untracked,
+            "additions": additions,
+            "deletions": deletions,
+            "changed_files": len(entries),
             "dirty": bool(entries),
             "last_commit": subject,
             "last_hash": last_hash,
             "commit_date": commit_date,
         },
     )
+
+
+def untracked_line_counts(path: Path) -> tuple[int, int]:
+    """Count readable untracked files as additions for the homepage diff stats."""
+    try:
+        out = git(path, "ls-files", "--others", "--exclude-standard", "-z")
+    except Exception:
+        return 0, 0
+    additions = files = 0
+    for raw in out.split("\0"):
+        if not raw:
+            continue
+        candidate = path / raw
+        try:
+            file_stat = candidate.lstat()
+            if not stat_module.S_ISREG(file_stat.st_mode) or file_stat.st_size > 1_000_000:
+                continue
+            with candidate.open("rb") as handle:
+                data = handle.read()
+            if b"\0" in data[:8192]:
+                continue
+            if data:
+                additions += data.count(b"\n") + (0 if data.endswith(b"\n") else 1)
+            files += 1
+            if files >= 200:
+                break
+        except OSError:
+            continue
+    return additions, files
+
+
+def git_diff_stats(path: Path) -> tuple[int, int]:
+    """Return total added/deleted lines for tracked changes relative to HEAD."""
+    try:
+        out = git(path, "diff", "--numstat", "HEAD")
+    except Exception:
+        try:
+            out = git(path, "diff", "--numstat", "--cached")
+        except Exception:
+            out = ""
+    additions = deletions = 0
+    for line in out.splitlines():
+        parts = line.split("\t", 2)
+        if len(parts) >= 2 and parts[0].isdigit() and parts[1].isdigit():
+            additions += int(parts[0])
+            deletions += int(parts[1])
+    untracked_additions, _files = untracked_line_counts(path)
+    return additions + untracked_additions, deletions
 
 
 def git_log(root: str) -> dict | None:
