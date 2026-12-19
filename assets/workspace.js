@@ -1,4 +1,6 @@
 const hubIcons = {
+  lock:'<rect x="3" y="7" width="10" height="7" rx="2"/><path d="M5 7V5a3 3 0 0 1 6 0v2"/>',
+  theme:'<circle cx="8" cy="8" r="3"/><path d="M8 1v2m0 10v2M1 8h2m10 0h2M3 3l1.5 1.5m7 7L13 13M13 3l-1.5 1.5m-7 7L3 13"/>',
   plus:'<path d="M8 3v10M3 8h10"/>',
   arrow:'<path d="M3 8h10m-4-4 4 4-4 4"/>',
   pin:'<path d="m5 2 6 1-1 4 2 3-9-1 2-2zM7 10l-1 4"/>',
@@ -7,8 +9,10 @@ const hubIcons = {
   people:'<circle cx="6" cy="5" r="2"/><path d="M2 13v-1a4 4 0 0 1 8 0v1m1-10a2 2 0 0 1 0 4m1 2a4 4 0 0 1 2 4"/>',
   edit:'<path d="m3 11 8-8 2 2-8 8H3zM9 5l2 2"/>',
   clock:'<circle cx="8" cy="8" r="6"/><path d="M8 5v3l2 1"/>',
+  search:'<circle cx="7" cy="7" r="4"/><path d="m10 10 4 4"/>',
   git:'<circle cx="4.5" cy="4" r="2"/><circle cx="4.5" cy="12" r="2"/><circle cx="11.5" cy="5.5" r="2"/><path d="M4.5 6v4M11.5 7.5c0 2.5-3.5 2.5-5.2 3.7"/>',
-  branch:'<circle cx="4.5" cy="4" r="2"/><circle cx="4.5" cy="12" r="2"/><circle cx="11.5" cy="4" r="2"/><path d="M4.5 6v4c0 2.5 3.2 2.8 5.4 3"/>'
+  warning:'<path d="M8 2 15 14H1L8 2zM8 6v3m0 2v.2"/>',
+  branch:'<g transform="scale(.666667)"><line x1="6" y1="3" x2="6" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></g>'
 };
 function hubIcon(name) {
   return '<svg viewBox="0 0 16 16" aria-hidden="true">' + hubIcons[name] + '</svg>';
@@ -112,13 +116,26 @@ function repoAttentionChanges(row) {
     const title = [details.join(' · '), row.additions + ' righe aggiunte', row.deletions + ' righe eliminate'].filter(Boolean).join(' · ');
     return `<span class="repo-diff" title="${esc(title)}"><b class="add">+${row.additions}</b><b class="del">-${row.deletions}</b></span>`;
   }
-  return row.dirty ? `<span class="git-badge warn" title="${esc(details.join(' · ') || 'modifiche non committate')}">${row.changes ? row.changes + ' modifiche non committate' : 'modifiche non committate'}</span>` : '';
+  return row.dirty ? `<span class="git-badge warn" role="img" aria-label="Modifiche presenti; righe non disponibili" title="Modifiche presenti; righe non disponibili${details.length ? ' · ' + esc(details.join(' · ')) : ''}">${hubIcon('warning')}</span>` : '';
 }
 function repoAttentionBadges(row) {
-  return (row.unpushed ? `<span class="git-badge sync" title="${row.unpushed} commit presenti in locale ma non sui remote">↑${row.unpushed} commit non pushati</span>` : '') +
-    (row.behind ? `<span class="git-badge muted" title="Il remote ha commit che mancano in locale">↓${row.behind} dal remote</span>` : '');
+  return (row.unpushed ? `<span class="git-badge sync" title="${row.unpushed} commit presenti in locale ma non sui remote" aria-label="${row.unpushed} commit non pushati">↑${row.unpushed}</span>` : '') +
+    (row.behind ? `<span class="git-badge muted" title="Il remote ha commit che mancano in locale" aria-label="${row.behind} commit da remoto">↓${row.behind}</span>` : '');
+}
+function repoDivergence(project) {
+  if (!project) return '';
+  const states = (project.locations || []).map(location => {
+    const data = agentReportFor(location, 'git-status')?.data;
+    return {computer: location.computer_id, branch: data?.branch, hash: data?.last_hash};
+  }).filter(x => x.computer && x.branch && x.hash);
+  for (let i = 0; i < states.length; i++) for (let j = i + 1; j < states.length; j++) {
+    const a = states[i], b = states[j];
+    if (+a.computer !== +b.computer && a.branch === b.branch && a.branch !== 'HEAD' && a.hash !== b.hash) return 'Stesso branch su macchine diverse con commit differenti; verifica prima di unire';
+  }
+  return '';
 }
 function repoAttentionRow(row) {
+  const divergence = repoDivergence(row.project);
   const live = !!row.report.local_relay && relayOnline;
   const branch = row.data.branch ? `<span class="repo-branch">${hubIcon('branch')}<span>${esc(row.data.branch)}</span></span>` : '';
   const seen = row.report.observed_at || row.report.received_at;
@@ -130,18 +147,56 @@ function repoAttentionRow(row) {
   return `<article class="repo-attention-card${live ? ' live' : ''}">
     <div class="repo-card-top"><div class="repo-card-title">${title}<span>${esc(row.location.computer || 'Computer')}</span></div><small class="repo-card-seen">${esc(source)} · visto ${esc(relTime(seen))}</small></div>
     <div class="repo-card-path mono" title="${esc(row.location.folder)}">${esc(row.location.folder)}</div>
-    <div class="repo-card-meta">${branch}${repoAttentionChanges(row)}${repoAttentionBadges(row)}</div>
+    <div class="repo-card-meta">${branch}${repoAttentionChanges(row)}${repoAttentionBadges(row)}${divergence ? `<span class="git-badge warn" role="img" aria-label="${esc(divergence)}" title="${esc(divergence)}">${hubIcon('warning')}</span>` : ''}</div>
   </article>`;
 }
+let attentionRows = [];
+let attentionQuery = '';
+function attentionSearchText(row) {
+  return [row.project?.name, row.project?.description, row.project?.repo_url,
+    row.location?.computer, row.location?.folder, row.data?.branch, row.data?.upstream,
+    row.data?.last_commit].filter(Boolean).join(' ').toLocaleLowerCase();
+}
+function repoAttentionFilter(rows) {
+  const query = attentionQuery.trim().toLocaleLowerCase();
+  return query ? rows.filter(row => attentionSearchText(row).includes(query)) : rows;
+}
+function attentionSearchInput(id) {
+  return `<label class="repo-attention-search">${hubIcon('search')}<input id="${id}" type="search" placeholder="Filtra per progetto, computer o branch" value="${esc(attentionQuery)}" autocomplete="off" aria-label="Filtra repository da allineare" oninput="setAttentionQuery(this)"></label>`;
+}
+function setAttentionQuery(input) {
+  attentionQuery = input.value;
+  const inPage = !!input.closest('#listPage');
+  if (inPage) showAttentionPage(); else render();
+  const next = document.querySelector(inPage ? '#attentionPageSearch' : '#attentionSearch');
+  if (next) {
+    next.focus();
+    next.setSelectionRange(next.value.length, next.value.length);
+  }
+}
+function showAttentionPage() {
+  const rows = repoAttentionFilter(attentionRows);
+  const query = attentionQuery.trim();
+  const summary = query
+    ? `${rows.length} risultati per “${esc(query)}”`
+    : `${rows.length} repository con modifiche o commit da inviare.`;
+  showListPage('Repository da allineare', `${attentionSearchInput('attentionPageSearch')}<p class="sub">${summary}</p><div class="repo-attention-list">${rows.map(repoAttentionRow).join('') || '<p class="hub-empty">' + (query ? 'Nessun repository corrisponde alla ricerca.' : 'Nessun repository da allineare.') + '</p>'}</div>`);
+}
 function repoAttentionSection(rows) {
+  attentionRows = rows;
   const hasReports = projects.some(p => (p.locations || []).some(l => {
     const rep = agentReportFor(l, 'git-status');
     return rep && rep.data && !rep.data.missing && !rep.data.error;
   }));
   if (!rows.length && !hasReports) return '';
+  const filtered = repoAttentionFilter(rows);
+  const query = attentionQuery.trim();
   const liveCount = rows.filter(row => row.report.local_relay && relayOnline).length;
-  return `<section class="repo-attention"><div class="hub-section-head"><div><h2>Repository da allineare</h2><p>${rows.length ? rows.length + ' repository con commit non pushati o modifiche non committate' : 'Nessun repository con commit non pushati o modifiche non committate'}</p></div><span class="relay-state${liveCount ? ' online' : ''}">${liveCount ? 'relay locale attivo' : 'dati dal server'}</span></div>
-    <div class="repo-attention-list">${rows.map(repoAttentionRow).join('') || '<p class="hub-empty">Tutti i repository osservati sono allineati al proprio remote.</p>'}</div>
+  const summary = rows.length
+    ? (query ? `${filtered.length} risultati per “${esc(query)}” · ` : '') + rows.length + ' repository con commit non pushati o modifiche non committate'
+    : 'Nessun repository con commit non pushati o modifiche non committate';
+  return `<section class="repo-attention"><div class="hub-section-head repo-attention-head"><div><h2>Repository da allineare</h2><p>${summary}</p></div><div class="repo-attention-tools">${attentionSearchInput('attentionSearch')}<span class="relay-state${liveCount ? ' online' : ''}">${liveCount ? 'relay locale attivo' : 'dati dal server'}</span></div></div>
+    <div class="repo-attention-list">${filtered.slice(0, 4).map(repoAttentionRow).join('') || '<p class="hub-empty">' + (query ? 'Nessun repository corrisponde alla ricerca.' : 'Tutti i repository osservati sono allineati al proprio remote.') + '</p>'}</div>${filtered.length > 4 ? `<button type="button" class="text-button repo-more-button" onclick="showAttentionPage()">Mostra tutti i ${filtered.length} repository →</button>` : ''}
   </section>`;
 }
 function renderHome(host, tasks, matching, prefs) {

@@ -154,7 +154,7 @@ function localRelayEndpoints() {
   ]);
 }
 let relayStarted = false, relayBusy = false, relayOnline = false, relayTimer = 0,
-    relayFingerprint = '', relayEndpoint = '', relayUpdateToken = '', activeRelayComputerId = 0,
+    relayFingerprint = '', relayEndpoint = '', relayUpdateToken = '', activeRelayComputerId = 0, relayAgentVersion = '',
     agentUpdateBusy = false;
 
 function canonicalValue(value) {
@@ -267,12 +267,14 @@ async function pollLocalRelay() {
         relayEndpoint = endpoint.slice(0, -'/reports'.length);
         relayUpdateToken = String(candidate.update_token || '');
         activeRelayComputerId = relayPayloadComputerId(candidate);
+        relayAgentVersion = String(candidate.agent?.version || '');
         break;
       }
     } catch(e) {}
   }
   relayBusy = false;
   relayOnline = !!payload;
+  if (!payload) relayAgentVersion = '';
   if (payload?.generated_at) applyLocalRelay(payload);
   clearTimeout(relayTimer);
   relayTimer = setTimeout(pollLocalRelay, relayOnline ? 2500 : 10000);
@@ -385,6 +387,7 @@ function heartbeatFor(computerId) {
   return agentState.find(row => +row.computer_id === +computerId && row.kind === 'heartbeat');
 }
 function agentVersionFor(computerId) {
+  if (relayOnline && +activeRelayComputerId === +computerId && relayAgentVersion) return relayAgentVersion;
   return String(heartbeatFor(computerId)?.data?.version || '');
 }
 function versionNewer(latest, current) {
@@ -429,7 +432,7 @@ function renderComputers(host, selected = 0) {
           return `<article class="computer-card"><span class="port-tag${ag.stale ? ' stale' : ''}">${esc(ag.text)}</span>
             <h3>${esc(c.name)}</h3>
             ${updateAvailable ? `<span class="agent-update-badge">v${esc(agentLatestVersion)} disponibile${liveUpdate ? ' · aggiornamento diretto' : ''}</span>` : ''}
-            ${m.length ? '<ul class="port-ormeggi">' + m.map(({p, l}) => `<li><button type="button" class="port-link" onclick="detail(${p.id})">${esc(p.name)}</button><span class="mono">${esc(l.folder)}</span></li>`).join('') + '</ul>'
+            ${m.length ? '<ul class="port-ormeggi">' + m.slice(0, 4).map(({p, l}) => `<li><button type="button" class="port-link" onclick="detail(${p.id})">${esc(p.name)}</button><span class="mono">${esc(l.folder)}</span></li>`).join('') + '</ul>' + (m.length > 4 ? `<button type="button" class="text-button" onclick="showComputerProjects(${c.id})">Mostra tutti i ${m.length} progetti →</button>` : '')
                        : '<p>Nessun progetto associato.</p>'}
             <div class="port-actions"><button type="button" class="secondary" onclick="moorToPort(${c.id})">Associa progetto</button>${updateAvailable ? `<button type="button" class="primary" onclick="updateAgent(${c.id})">${liveUpdate ? 'Aggiorna ora' : 'Copia aggiornamento'}</button>` : ''}<button type="button" class="secondary" onclick="installAgent(${c.id})">Copia installazione</button><button type="button" class="port-remove" aria-label="Rimuovi ${esc(c.name)}" onclick="removeComputer(${c.id})">×</button></div>
           </article>`;
@@ -462,6 +465,29 @@ function agentReportFor(l, kind) {
   const norm = p => String(p || '').replace(/\/+$/, '');
   return agentState.find(x => +x.computer_id === +l.computer_id && x.kind === (kind || 'git-status') && norm(x.path) === norm(l.folder));
 }
+function locationGitData(l) {
+  const d = agentReportFor(l, 'git-status')?.data;
+  return d && !d.missing && !d.error ? d : {};
+}
+function repoLocationCompare(a, b) {
+  const da = locationGitData(a), db = locationGitData(b);
+  const branchA = da.branch ? String(da.branch).toLocaleLowerCase() : '\uffff';
+  const branchB = db.branch ? String(db.branch).toLocaleLowerCase() : '\uffff';
+  if (branchA !== branchB) return branchA.localeCompare(branchB);
+  const unpushedA = +(da.unpushed ?? da.ahead) || 0, unpushedB = +(db.unpushed ?? db.ahead) || 0;
+  if (unpushedA !== unpushedB) return unpushedB - unpushedA;
+  const behindA = +da.behind || 0, behindB = +db.behind || 0;
+  if (behindA !== behindB) return behindB - behindA;
+  const stagedA = +da.staged || 0, stagedB = +db.staged || 0;
+  if (stagedA !== stagedB) return stagedB - stagedA;
+  const changesA = (+da.unstaged || 0) + (+da.untracked || 0);
+  const changesB = (+db.unstaged || 0) + (+db.untracked || 0);
+  if (changesA !== changesB) return changesB - changesA;
+  const linesA = (+da.additions || 0) + (+da.deletions || 0);
+  const linesB = (+db.additions || 0) + (+db.deletions || 0);
+  if (linesA !== linesB) return linesB - linesA;
+  return String(a.folder || '').localeCompare(String(b.folder || ''));
+}
 function repoCard(l, pid, canEdit) {
   const rep = agentReportFor(l, 'git-status');
   const d = rep && rep.data ? rep.data : null;
@@ -471,14 +497,22 @@ function repoCard(l, pid, canEdit) {
   if (d) {
     const ahead = +(d.unpushed ?? d.ahead) || 0, behind = +d.behind || 0;
     const staged = +d.staged || 0, unstaged = +d.unstaged || 0, untracked = +d.untracked || 0;
+    const has_diff_stats = d.additions !== undefined || d.deletions !== undefined;
+    const additions = +d.additions || 0, deletions = +d.deletions || 0;
+    const diffDetails = [];
+    if (staged) diffDetails.push(staged + ' in staging');
+    if (unstaged) diffDetails.push(unstaged + ' modificati');
+    if (untracked) diffDetails.push(untracked + ' nuovi');
+    const diffTitle = [diffDetails.join(' · '), additions + ' righe aggiunte', deletions + ' righe eliminate'].filter(Boolean).join(' · ');
     meta = '<div class="repo-meta">' +
       (d.branch ? `<span class="git-badge branch">${esc(d.branch)}</span>` : '') +
       (ahead + behind > 0
         ? `<span class="git-badge sync" title="${ahead} commit non pushati · ${behind} commit indietro rispetto a ${esc(d.upstream || 'remote')}">↑${ahead} ↓${behind}</span>`
         : (d.upstream ? '<span class="git-badge ok">allineato</span>' : '')) +
+      (d.dirty && has_diff_stats ? `<span class="repo-diff" title="${esc(diffTitle)}"><b class="add">+${additions}</b><b class="del">-${deletions}</b></span>` : '') +
       `<span class="git-badge ${staged ? 'warn' : 'muted'}" title="File in staging">staging ${staged}</span>` +
-      (unstaged ? `<span class="git-badge warn">modifiche ${unstaged}</span>` : '') +
-      (untracked ? `<span class="git-badge warn">nuovi ${untracked}</span>` : '') +
+      (!has_diff_stats ? ((unstaged ? `<span class="git-badge warn">modifiche ${unstaged}</span>` : '') +
+        (untracked ? `<span class="git-badge warn">nuovi ${untracked}</span>` : '')) : '') +
       (!d.dirty ? '<span class="git-badge ok">pulito</span>'
         : (!staged && !unstaged && !untracked ? '<span class="git-badge warn">sporco</span>' : '')) +
       '</div><div class="repo-foot">' +
@@ -493,12 +527,13 @@ function repoCard(l, pid, canEdit) {
     `</div><div class="mono repo-path">${esc(l.folder)}</div></div>`;
 }
 function detail(id) {
+  $('#listPage').classList.remove('open');
   $('#accountPage').classList.remove('open');
   const p = projects.find(x => x.id === id);
   if (!p) return;
-  const tasks = p.tasks || [], locations = p.locations || [];
+  const tasks = p.tasks || [], locations = (p.locations || []).slice().sort(repoLocationCompare);
   const gitStates = locations.map(l => agentReportFor(l, 'git-status')).filter(r => r && r.data);
-  const diverged = new Set(gitStates.map(r => `${r.data.branch || '?'}@${r.data.last_hash || r.data.last_commit || '?'}`)).size > 1;
+  const diverged = !!repoDivergence(p);
   const canEdit = ['owner','editor'].includes(p.member_role);
   const reveal = (label, inner) => canEdit
     ? `<button type="button" class="add-reveal" onclick="this.hidden=true;this.nextElementSibling.hidden=false;this.nextElementSibling.querySelector('input,select')?.focus()">${label}</button><div class="add-line" hidden>${inner}</div>`
@@ -757,7 +792,16 @@ async function shareProject(id) {
 }
 
 /* ---------- modal progetto ---------- */
+let modalGeneration = 0, modalOpener;
+function trapDialog(e, box) {
+  if (e.key !== 'Tab') return;
+  const items = [...box.querySelectorAll('button:not([disabled]), input:not([disabled]):not([type=hidden]), select:not([disabled]), textarea:not([disabled]), a[href]')].filter(el => el.getClientRects().length);
+  if (!items.length) { e.preventDefault(); return; }
+  if (e.shiftKey && (document.activeElement === items[0] || !box.contains(document.activeElement))) { e.preventDefault(); items[items.length-1].focus(); }
+  else if (!e.shiftKey && (document.activeElement === items[items.length-1] || !box.contains(document.activeElement))) { e.preventDefault(); items[0].focus(); }
+}
 function openModal(p) {
+  modalGeneration++; modalOpener = document.activeElement;
   githubPreviewUrl = p?.repo_url || '';
   $('#modal').classList.add('open');
   $('#modalTitle').textContent = p ? 'Modifica progetto' : 'Nuovo progetto';
@@ -772,21 +816,25 @@ async function loadGithubInfo() {
   const url = $('#repo_url').value.trim();
   if (!url || url === githubPreviewUrl || !/^https?:\/\/github\.com\//i.test(url)) return;
   githubPreviewUrl = url;
+  const generation = modalGeneration, name = $('#name').value, description = $('#description').value, provider = $('#provider').value;
   try {
     const x = await api('github-info', {url});
-    $('#name').value = x.name || $('#name').value;
-    $('#description').value = x.description || '';
-    $('#provider').value = 'GitHub';
+    if (generation !== modalGeneration || $('#repo_url').value.trim() !== url || !$('#modal').classList.contains('open')) return;
+    if ($('#name').value === name && !name.trim()) $('#name').value = x.name || '';
+    if ($('#description').value === description && !description.trim()) $('#description').value = x.description || '';
+    if ($('#provider').value === provider) $('#provider').value = 'GitHub';
     const gp = $('#gitPreview');
     gp.hidden = false;
     gp.innerHTML = `<b>✓ GitHub</b> — ${esc(x.branch || 'main')} · ultimo commit: ${esc(x.last_commit || '—')}${x.commit_date ? ' · ' + esc(fmtDate(x.commit_date)) : ''}`;
     notice('Informazioni GitHub recuperate');
   } catch(e) {
+    if (generation !== modalGeneration || $('#repo_url').value.trim() !== url || !$('#modal').classList.contains('open')) return;
+    githubPreviewUrl = '';
     $('#gitPreview').hidden = true;
     notice('Non è stato possibile leggere il repository GitHub: ' + e.message, true);
   }
 }
-function closeModal() { $('#modal').classList.remove('open'); }
+function closeModal() { modalGeneration++; $('#modal').classList.remove('open'); if (modalOpener?.isConnected) modalOpener.focus(); }
 
 /* ---------- notifiche ---------- */
 function formatNotificationDate(v) {
@@ -824,11 +872,12 @@ async function refreshNotifications() {
 /* ---------- dialog ---------- */
 function uiDialog({title, message, fields = [], confirm = 'Conferma', cancel = 'Annulla', danger = false, confirmation = false}) {
   return new Promise(resolve => {
+    const opener = document.activeElement;
     const wrap = document.createElement('div'); wrap.className = 'ui-dialog-wrap';
     const box = document.createElement('div'); box.className = 'ui-dialog'; box.setAttribute('role','dialog'); box.setAttribute('aria-modal','true');
-    const close = () => { wrap.remove(); document.removeEventListener('keydown', key); resolve(null); };
-    const key = e => { if (e.key === 'Escape') close(); };
-    const h = document.createElement('h3'); h.textContent = title;
+    const close = () => { wrap.remove(); document.removeEventListener('keydown', key); if (opener?.isConnected) opener.focus(); resolve(null); };
+    const key = e => { if (e.key === 'Escape') close(); else trapDialog(e, box); };
+    const h = document.createElement('h3'); h.textContent = title; h.id = 'dialog-title-' + Math.random().toString(36).slice(2); box.setAttribute('aria-labelledby', h.id); h.id = 'ui-dialog-title-' + Math.random().toString(36).slice(2); box.setAttribute('aria-labelledby', h.id);
     const p = document.createElement('p'); p.textContent = message || '';
     box.append(h, p);
     const controls = [];
@@ -849,7 +898,7 @@ function uiDialog({title, message, fields = [], confirm = 'Conferma', cancel = '
     ok.onclick = () => {
       if (controls.some(x => !x.reportValidity())) return;
       const value = fields.length === 1 ? controls[0].value : Object.fromEntries(controls.map(x => [x.name, x.value]));
-      wrap.remove(); document.removeEventListener('keydown', key);
+      wrap.remove(); document.removeEventListener('keydown', key); if (opener?.isConnected) opener.focus();
       resolve(confirmation ? true : value);
     };
     actions.append(cancelButton, ok); box.append(actions); wrap.append(box);
@@ -858,7 +907,7 @@ function uiDialog({title, message, fields = [], confirm = 'Conferma', cancel = '
     setTimeout(() => {
       const el = controls[0];
       if (fields[0]?.readonly && el && el.select) el.select();
-      else el?.focus();
+      else (el || cancelButton).focus();
     }, 0);
   });
 }
@@ -866,10 +915,29 @@ const uiPrompt = o => uiDialog(o);
 const uiConfirm = o => uiDialog({...o, confirmation: true});
 
 /* ---------- navigazione ---------- */
+function showListPage(title, content) {
+  const page = $('#listPage');
+  page.innerHTML = `<button type="button" class="back-button" onclick="closeListPage()">← Torna alla vista precedente</button><h1></h1><div class="list-page-content"></div>`;
+  page.querySelector('h1').textContent = title;
+  page.querySelector('.list-page-content').innerHTML = content;
+  page.classList.add('open');
+  window.scrollTo(0, 0);
+  page.querySelector('.back-button').focus();
+}
+function closeListPage() { $('#listPage').classList.remove('open'); }
+function showComputerProjects(id) {
+  const c = computers.find(item => +item.id === +id);
+  if (!c) return;
+  const entries = projects.flatMap(p => (p.locations || []).filter(l => +l.computer_id === +id).map(l => ({p, l})));
+  const rows = entries.map(({p, l}) => `<li><button type="button" class="port-link" onclick="detail(${p.id})">${esc(p.name)}</button><span class="mono">${esc(l.folder)}</span></li>`).join('');
+  showListPage('Progetti su ' + c.name, `<ul class="port-ormeggi list-page-projects">${rows}</ul>`);
+}
 function activateView(view) {
+  $('#listPage').classList.remove('open');
   currentView = view;
   $('#detailModal').classList.remove('open');
   $('#accountPage').classList.remove('open');
+  $('#adminPage').classList.remove('open');
   if (typeof destroyDocs === 'function') destroyDocs();
   $('#search').value = '';
   $('.filters').open = false;
@@ -934,6 +1002,8 @@ $('#authSwitch').onclick = () => {
 /* account */
 function openAccount() {
   $('#detailModal').classList.remove('open');
+  $('#adminButton').hidden = !+currentUser.is_admin;
+  $('#accountIdentity').textContent = initials(currentUser.name);
   $('#accountName').value = currentUser.name;
   $('#accountEmail').value = currentUser.email;
   $('#passwordForm').reset();
@@ -973,9 +1043,12 @@ document.addEventListener('click', e => {
   if (panel?.classList.contains('open') && !panel.contains(e.target) && !bell.contains(e.target)) panel.classList.remove('open');
 });
 document.addEventListener('keydown', e => {
-  if (e.key !== 'Escape' || document.querySelector('.ui-dialog-wrap')) return;
+  if (document.querySelector('.ui-dialog-wrap')) return;
+  if ($('#modal').classList.contains('open') && e.key === 'Tab') { trapDialog(e, $('#modal .modal')); return; }
+  if (e.key !== 'Escape') return;
   if ($('#modal').classList.contains('open')) { closeModal(); return; }
-  if ($('#accountPage').classList.contains('open')) activateView('overview');
+  if ($('#listPage').classList.contains('open')) closeListPage();
+  else if ($('#accountPage').classList.contains('open')) activateView('overview');
   else if ($('#docModal')?.classList.contains('open')) { if (typeof closeDocs === 'function') closeDocs(); }
   else if ($('#detailModal').classList.contains('open')) { $('#detailModal').classList.remove('open'); render(); }
 });
@@ -1003,3 +1076,30 @@ api('oidc-config').then(x => {
 const urlAuthError = new URLSearchParams(location.search).get('auth_error');
 if (urlAuthError) $('#authError').textContent = urlAuthError;
 start();
+
+async function openAdmin() {
+  try {
+    const users = await api('admin-users');
+    $('#accountPage').classList.remove('open'); $('#adminPage').classList.add('open');
+    $('#adminUsers').innerHTML = users.map(u => `<div class="admin-user"><div><strong>${esc(u.name)}</strong><small>${esc(u.email)}</small></div><span>${+u.is_admin ? 'Amministratore' : 'Utente'} · ${+u.disabled ? 'Disattivato' : 'Attivo'}</span>${+u.id === +currentUser.id ? '' : `<button class="secondary" type="button" onclick="adminAccess(${+u.id},${+u.disabled ? 0 : 1},${+u.disabled ? +u.is_admin : 0})">${+u.disabled ? 'Riattiva' : 'Disattiva'}</button><button class="secondary" type="button" ${+u.disabled ? 'disabled' : ''} onclick="adminAccess(${+u.id},0,${+u.is_admin ? 0 : 1})">${+u.is_admin ? 'Revoca amministratore' : 'Rendi amministratore'}</button>`}</div>`).join('');
+    window.scrollTo(0,0);
+  } catch(e) { notice(e.message, true); }
+}
+async function adminAccess(id, disabled, isAdmin) {
+  if (!await uiConfirm({title:'Modificare accesso?', message:'La modifica ha effetto immediato.', confirm:'Conferma'})) return;
+  try { await api('admin-access',{id,disabled,is_admin:isAdmin}); await openAdmin(); } catch(e) { notice(e.message,true); }
+}
+$('#adminButton').onclick = openAdmin;
+
+$('#adminCreate').onclick = async () => {
+  const values = await uiPrompt({title:'Nuovo utente', message:'Crea un account con una password iniziale da comunicare alla persona.', confirm:'Crea utente', fields:[
+    {name:'name',label:'Nome',required:true}, {name:'email',label:'Email',type:'email',required:true},
+    {name:'password',label:'Password iniziale (almeno 8 caratteri)',type:'password',required:true},
+    {name:'role',label:'Ruolo',type:'select',options:[['user','Utente'],['admin','Amministratore']]}
+  ]});
+  if (!values) return;
+  try { await api('admin-create',{name:values.name,email:values.email,password:values.password,is_admin:values.role === 'admin'}); notice('Utente creato'); await openAdmin(); } catch(e) { notice(e.message,true); }
+};
+for (const [selector, icon] of [['#adminCreate','plus'],['#adminButton','people'],['#accountForm button','edit'],['#passwordForm button','lock'],['#themeToggle','theme'],['#logoutBtn','arrow']]) {
+  document.querySelector(selector)?.insertAdjacentHTML('afterbegin',hubIcon(icon));
+}

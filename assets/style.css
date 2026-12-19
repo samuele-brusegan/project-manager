@@ -510,3 +510,28 @@ body.light .project-page .add-line input,body.light .project-page .add-line sele
   .modal .row{grid-template-columns:1fr}
   .add-line{flex-wrap:wrap}
 }
+
+/* Refined workspace surfaces */
+.search:focus-within{outline:2px solid var(--focus);outline-offset:2px}
+.app>aside{padding-top:30px}
+.brand-stamp{border-radius:9px;transform:none}
+.nav{border-left:0;border-radius:9px;padding:12px 14px}
+.nav.active{box-shadow:inset 3px 0 var(--accent-hi);background:var(--panel-2)}
+header{min-height:64px}
+.content{max-width:1220px;padding-top:36px}
+.welcome{margin-bottom:28px}.welcome h1{font-size:30px;letter-spacing:-.035em}
+.primary,.secondary,.danger{border-radius:8px;transition:background .16s ease,border-color .16s ease,transform .16s ease}
+.primary:hover,.secondary:hover{transform:translateY(-1px)}
+.search,input,textarea,select{border-radius:8px}
+.manifest{border-radius:12px;box-shadow:0 12px 36px #00000020}
+.manifest th{border-bottom:1px solid var(--sheet-line);padding:14px 18px;letter-spacing:.08em}
+.manifest td{padding:16px 18px}.manifest tbody tr:hover{background:#0000000c}
+.stat,.workspace-insights{border-radius:12px}.stamp{border-radius:6px;transform:none}
+.modal,.ui-dialog{border-radius:14px;box-shadow:0 24px 70px #0007}
+@media(max-width:900px){.content{padding:22px 18px 110px}.welcome h1{font-size:24px}.mobile-nav{box-shadow:0 -8px 30px #0002}.mobile-nav button{border-radius:8px}}
+
+.computers-grid{align-items:start}.computer-card{min-width:0;border-radius:12px;box-shadow:0 10px 28px #00000014}.port-ormeggi .mono{overflow-wrap:anywhere;white-space:normal}.port-more summary{cursor:pointer;color:var(--blue);font-weight:600;padding:8px 0}.port-tag{transform:none;border-radius:5px}.port-more summary:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+
+.admin-user{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:16px;border:1px solid var(--line);border-radius:10px;margin-top:12px;background:var(--panel)}.admin-user>div{flex:1;min-width:180px}.admin-user small{display:block;color:var(--mut-ink)}
+
+.settings-heading{display:flex;align-items:center;justify-content:space-between;gap:20px;flex-wrap:wrap;margin:8px 0 28px}.settings-heading h1{letter-spacing:-.035em}.account-identity{display:grid;place-items:center;width:56px;height:56px;border-radius:16px;background:var(--panel-2);color:var(--accent-hi);font-weight:700;font-size:20px}.account-section{border:1px solid var(--sheet-line);box-shadow:0 10px 28px #0000000a}.account-section h2{padding-bottom:14px;border-bottom:1px solid var(--sheet-line)}.account-section button,.settings-action{display:inline-flex;align-items:center;gap:8px}.account-section button svg,.settings-action svg{width:16px;height:16px}.admin-user{padding:18px 20px;gap:14px}.admin-user>span{font-size:12px;color:var(--mut-ink)}#adminUsers{margin-top:24px}@media(max-width:600px){.admin-user>div{flex-basis:100%}.settings-heading{align-items:flex-start}}

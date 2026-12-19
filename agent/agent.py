@@ -36,7 +36,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse
 
-VERSION = "0.4.0"
+VERSION = "0.4.1"
 TIMEOUT = 8
 DEFAULT_SERVER_INTERVAL = 300
 DEFAULT_LOCAL_INTERVAL = 3
@@ -669,6 +669,9 @@ def watch(cfg: dict[str, str], server_interval: int, local_interval: int) -> Non
 
 def main() -> None:
     command = sys.argv[1] if len(sys.argv) > 1 else "report"
+    if command in ("--version", "-V", "version"):
+        print(VERSION)
+        return
     cfg = load_config()
     if command == "watch":
         server_interval = int(sys.argv[2]) if len(sys.argv) > 2 else int_cfg(cfg, "HUB_SERVER_INTERVAL", DEFAULT_SERVER_INTERVAL)
