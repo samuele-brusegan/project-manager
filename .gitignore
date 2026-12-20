@@ -11,6 +11,7 @@ TODO.md
 .opencode/
 *.swp
 .gemini/
+.impeccable/
 __pycache__/
 *.pyc
 
