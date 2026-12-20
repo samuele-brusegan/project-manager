@@ -50,13 +50,37 @@ docker compose up -d --force-recreate app
 
 Nell’app salvare i percorsi reali dell’host, ad esempio `/home/samuele/development/mio-progetto`. Il servizio non usa il socket Docker e non permette comandi Git arbitrari.
 
-## Agent e relay locale sulle macchine
+## Relay sulle macchine
 
-Ogni computer registrato può ospitare un piccolo agent che invia snapshot di stato (git, heartbeat) con un semplice `POST /api/agent-report` autenticato da token revocabile. Nella vista Mappa o Agent, la scheda di un computer ha il pulsante **Copia installazione**: un click genera il token e copia negli appunti un comando `curl … | sh` da incollare nel terminale della macchina remota. L'installer (`agent/install.sh`, servito da `?api=agent-install`) scarica `agent/agent.py` (servito da `?api=agent-source`), scrive la configurazione in `~/.local/share/project-hub-agent/config.env` e avvia la modalità `watch`, mantenendola attiva tramite cron (`@reboot` più un controllo ogni 5 minuti). Le cartelle dei progetti associate al computer vengono precompilate in `HUB_ROOTS`; una voce può essere sia un repository sia una cartella contenitore, nel qual caso l'agent cerca repository Git fino a tre livelli di profondità.
+Ogni computer registrato può ospitare un piccolo relay che invia snapshot di stato (git, heartbeat) con un semplice `POST /api/relay-report` autenticato da token revocabile (il nome legacy `agent-*` continua a funzionare). Nella vista Mappa o Relays, la scheda di un computer ha il pulsante **Copia installazione**: un click genera il token e copia negli appunti un comando `curl … | sh` da incollare nel terminale della macchina remota. L'installer (`agent/install.sh`, servito da `?api=relay-install`) scarica `agent/relay.py` (servito da `?api=relay-source`), scrive la configurazione in `~/.local/share/project-hub-relay/config.env` e avvia la modalità `watch`, mantenendola attiva tramite cron (`@reboot` più un controllo ogni 5 minuti). Le installazioni precedenti in `~/.local/share/project-hub-agent/` continuano a funzionare grazie al fallback di configurazione. Le cartelle dei progetti associate al computer vengono precompilate in `HUB_ROOTS`; una voce può essere sia un repository sia una cartella contenitore, nel qual caso il relay cerca repository Git fino a tre livelli di profondità.
 
-In modalità `watch` l'agent espone lo stato Git soltanto su loopback in `http://127.0.0.1:8797/reports`; quando la pagina del Project Hub viene aperta sulla stessa macchina, il browser interroga quel relay, innesca una scansione locale e aggiorna la UI quasi in tempo reale finché resta aperta. Il relay risponde via CORS soltanto all'origine configurata in `HUB_URL`. Oltre ai report espone `POST /update`, protetto da un token casuale diverso a ogni avvio e leggibile soltanto tramite il relay stesso: quando la pagina è aperta sulla macchina gestita e l'agent installato è datato, il pulsante **Aggiorna ora** scarica la versione corrente dal Project Hub, la valida, sostituisce `agent.py` in modo atomico e riavvia il watch senza copiare comandi. Il primo passaggio a una versione con questo endpoint richiede ancora il comando manuale. Nei browser che implementano Local Network Access, il primo uso richiede un click su “Attiva aggiornamento live” e il consenso alla connessione loopback; dopo il consenso l'aggiornamento riparte automaticamente a ogni apertura. Questi browser richiedono che il Project Hub sia servito in HTTPS: in HTTP il permesso loopback viene negato dal browser. Lo stesso processo invia al server lo snapshot completo ogni 5 minuti (`HUB_SERVER_INTERVAL`, default `300` secondi), quindi gli altri dispositivi continuano a vedere lo stato server con la sua freschezza. Ogni report aggiorna `computers.last_seen_at`, mostrato in UI come "Agent visto …".
+In modalità `watch` un solo relay invia i report a `HUB_URL` ogni 300 secondi e serve i dati live su `127.0.0.1:8797`. Per autorizzare anche le due pagine locali aggiungi al file `~/.local/share/project-hub-relay/config.env` la riga seguente e riavvia il processo watch.
+
+```dotenv
+HUB_RELAY_ORIGINS=http://localhost:8092,http://127.0.0.1:8092
+```
+
+Le origini aggiuntive devono essere indirizzi di loopback esatti, con schema e porta. Devono usare lo stesso server di autorità. Il browser può chiedere il permesso di accedere alla rete locale. Il relay 0.7.0 richiede anche il frontend aggiornato per il relay live. I client precedenti continuano a usare i dati periodici del server.
+
+Il server riceve nel battito del relay una chiave temporanea derivata dal token della macchina. L'API autenticata `relay-state` la restituisce al proprietario. Il browser la conserva in memoria e firma origine, metodo, percorso, ora e identificatore monouso. Il relay accetta la finestra corrente di dieci minuti e quella precedente, con tolleranza di 30 secondi sulla singola richiesta. La revoca impedisce nuovi invii al server, ma una chiave acquisita può restare valida fino a 20 minuti. Per interrompere subito il relay arresta il processo watch. L'aggiornamento richiede anche il token casuale di avvio. Evita di condividere le risposte di `relay-state` o di pubblicarle nei log.
+
+Esegui `python3 tests/relay.py` per verificare i controlli con dati sintetici.
 
 Quando il relay locale non è raggiungibile, il pulsante di aggiornamento copia invece un comando più leggero che riusa `config.env` e il token già presenti sulla macchina: non viene creato un nuovo token a ogni update. Il pulsante **Copia installazione** resta disponibile per la prima installazione o per generare esplicitamente un token nuovo.
+
+## Kit per agenti AI
+
+La vista **Agenti AI** dell'aside offre **Collega agenti AI** per ogni computer: copia un comando `curl … | sh` (`?api=relay-kit`) che installa su quella macchina:
+
+- `hub` — CLI JSON (`hub projects`, `hub tasks`, `hub state`, `hub task add`, `hub doc …`) in `~/.local/bin`;
+- `hub-mcp` — server MCP stdio con tool `hub_*` (progetti, task, stato relay, documenti), registrato automaticamente in Devin, Claude Code, Cursor e Windsurf;
+- una skill `project-hub` in `~/.config/devin/skills/`, `~/.claude/skills/` e `~/.agents/skills/` che insegna agli agenti a usare la hub.
+
+Le credenziali vengono riusate dalla config del relay se presente, altrimenti serve `HUB_TOKEN` (generato dal pulsante). I file vivono in `~/.local/share/project-hub-kit/` (`kit.env`, chmod 600).
+
+### API bearer `relay-*`
+
+Oltre a `relay-report`, il token bearer autorizza un sottoinsieme di lettura/scrittura per client programmatici (MCP, CLI, script): `relay-whoami`, `relay-projects`, `relay-state`, `relay-computers`, `relay-task`, `relay-task-delete`, `relay-documents`, `relay-document`, `relay-document-create`, `relay-document-save`, `relay-document-rename`, `relay-document-tag`, `relay-document-restore`, `relay-document-delete`. Le scritture richiedono ruolo editor/owner sul progetto, esattamente come l'interfaccia. Le azioni `agent-*` storiche restano accettate come alias.
 
 ## Funzioni
 - autenticazione multi-utente con password cifrate e sessioni;
@@ -83,6 +107,8 @@ Impostare `AUTHENTIK_ISSUER`, `AUTHENTIK_CLIENT_ID`, `AUTHENTIK_CLIENT_SECRET` e
 Associare almeno un percorso che contenga una directory `.git`. Con Docker il percorso viene verificato dal servizio Git sull’host; con l’avvio PHP locale viene usata la whitelist `PROJECT_GIT_ROOTS`. Per un URL GitHub viene interrogata l’API pubblica di GitHub e vengono importati nome, descrizione, branch predefinito e ultimo commit. I repository privati richiedono `GITHUB_TOKEN`, un owner in `GITHUB_TOKEN_OWNERS` e l'ID dell'utente in `GITHUB_TOKEN_USERS`. Gli utenti non autorizzati effettuano richieste anonime; in caso di indisponibilità il salvataggio conserva i dati digitati manualmente.
 
 Il recupero parte quando si esce dal campo URL e viene ripetuto lato server durante il salvataggio. Sono accettati URL `https://github.com/<owner>/<repo>` anche con suffisso `.git`.
+
+Ogni percorso associato può avere una **porta di sviluppo** (1–65535): viene salvata sulla singola associazione macchina–progetto e mostrata come badge `:porta` sulla scheda del repository. Si imposta nel dialog "Modifica percorso" o nel campo "Porta" accanto al percorso in "Associa un percorso". La porta è solo manuale: i relay non la rilevano né la compilano.
 
 ## Note di sicurezza
 
@@ -113,3 +139,27 @@ Il proprietario può condividere un progetto con un altro utente registrato come
 All'avvio viene creato un backup SQLite giornaliero in `data/backups/`, mantenendo gli ultimi 15 file, e viene registrata la versione dello schema in `schema_versions`.
 
 Il controllo statico è disponibile in `tests/smoke.php`; la checklist browser è in `tests/README.md`.
+
+## Server di autorità esterno
+
+Per usare l'interfaccia locale con i dati di un'altra istanza Project Hub, imposta
+`PROJECT_HUB_AUTHORITY=https://hub.brusegan.it` nel file `.env` e avvia
+`docker compose up -d --build app`. Usa un'origine HTTPS fidata senza percorso.
+Sul server principale lascia la variabile vuota.
+
+Accedi con email e password del server esterno. Il browser mantiene una sessione
+separata per l'interfaccia locale. Il flusso OIDC richiede l'accesso diretto
+al sito principale. Le operazioni API, comprese modifiche ed eliminazioni,
+agiscono direttamente sui dati remoti. Le preferenze di visualizzazione restano
+nel browser. Non avvengono copie o fusioni del database SQLite locale.
+Se il server è irraggiungibile, l'app segnala l'errore e non passa al database locale.
+
+Per tornare ai dati locali, svuota la variabile e ricrea il servizio con
+`docker compose up -d app`. Gli relay già installati mantengono il proprio URL
+e devono usare token emessi dall'istanza a cui si collegano.
+
+### Relay 0.6 e cronologia Git
+
+**Aggiorna** usa il relay autenticato quando disponibile. Per un relay remoto dalla versione 0.6, il server registra una richiesta riservata al proprietario per 24 ore. La consegna avviene una sola volta al prossimo report. L'relay scarica il codice esclusivamente dal proprio Hub HTTPS e rifiuta versioni precedenti. Il pulsante di installazione serve alla prima configurazione. Il cookie della preferenza live dura un anno e non contiene credenziali.
+
+Il Git Tree combina i report di tutte le macchine del progetto. Ogni report comprende fino a 400 commit e le punte di tutti i branch locali e remoti conosciuti dalla copia Git. Non viene eseguito un fetch. Le etichette delle macchine indicano dove un commit è stato osservato. I report vecchi o parziali non permettono di provare l'assenza del commit altrove.

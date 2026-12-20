@@ -13,3 +13,5 @@ TODO.md
 .gemini/
 __pycache__/
 *.pyc
+
+compose.local.yml

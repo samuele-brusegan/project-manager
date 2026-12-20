@@ -1,16 +1,20 @@
 #!/usr/bin/env python3
-"""Project Hub agent — reports machine state and serves a local relay.
+"""Project Hub relay — reports machine state and serves a local relay.
 
 Stdlib-only, Python 3.8+. The one-shot ``report`` command remains intermittent.
 The ``watch`` command keeps a loopback-only relay fresh every few seconds and
 pushes the same snapshot to the hub every few minutes.
 
+Formerly ``agent.py``: the on-disk file name and the ``project-hub-agent``
+config directory remain supported for existing installations.
+
 Configuration, in order of precedence:
   1. Environment variables: HUB_URL, HUB_TOKEN, HUB_ROOTS, AGENT_NAME,
      HUB_COMPUTER_ID, HUB_SERVER_INTERVAL, HUB_LOCAL_INTERVAL,
      HUB_LOG_INTERVAL, HUB_RELAY_BIND, HUB_RELAY_PORT
-  2. KEY=VALUE file: $PROJECT_HUB_AGENT_CONFIG or
-     ~/.local/share/project-hub-agent/config.env
+  2. KEY=VALUE file: $PROJECT_HUB_RELAY_CONFIG (or legacy
+     $PROJECT_HUB_AGENT_CONFIG) or ~/.local/share/project-hub-relay/config.env
+     (legacy fallback: ~/.local/share/project-hub-agent/config.env)
 
 HUB_URL is the app entry point, e.g. https://hub.example.com/index.php
 HUB_ROOTS is a comma-separated list of repository paths or parent directories to inspect.
@@ -24,7 +28,6 @@ import json
 import os
 import re
 import secrets
-import signal
 import stat as stat_module
 import subprocess
 import sys
@@ -36,20 +39,32 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse
 
-VERSION = "0.4.1"
+VERSION = "0.11.0"
 TIMEOUT = 8
 DEFAULT_SERVER_INTERVAL = 300
 DEFAULT_LOCAL_INTERVAL = 3
 DEFAULT_LOG_INTERVAL = 900
+DEFAULT_POLL_INTERVAL = 15
 LOCAL_LOG_INTERVAL = 300
 RELAY_SCAN_WAIT = 0.8
 DEFAULT_RELAY_PORT = 8797
-CONFIG_PATH = Path(
-    os.environ.get(
-        "PROJECT_HUB_AGENT_CONFIG",
-        str(Path.home() / ".local" / "share" / "project-hub-agent" / "config.env"),
-    )
-)
+def _config_candidates() -> list[Path]:
+    candidates = []
+    for var in ("PROJECT_HUB_RELAY_CONFIG", "PROJECT_HUB_AGENT_CONFIG"):
+        if os.environ.get(var):
+            candidates.append(Path(os.environ[var]))
+    candidates += [
+        Path.home() / ".local" / "share" / "project-hub-relay" / "config.env",
+        Path.home() / ".local" / "share" / "project-hub-agent" / "config.env",
+    ]
+    return candidates
+
+
+def config_path() -> Path:
+    for candidate in _config_candidates():
+        if candidate.exists():
+            return candidate
+    return _config_candidates()[-2]
 CONFIG_KEYS = (
     "HUB_URL",
     "HUB_TOKEN",
@@ -59,8 +74,10 @@ CONFIG_KEYS = (
     "HUB_SERVER_INTERVAL",
     "HUB_LOCAL_INTERVAL",
     "HUB_LOG_INTERVAL",
+    "HUB_RELAY_ORIGINS",
     "HUB_RELAY_BIND",
     "HUB_RELAY_PORT",
+    "HUB_POLL_INTERVAL",
 )
 
 
@@ -71,7 +88,7 @@ def utc_now() -> str:
 def load_config() -> dict[str, str]:
     cfg: dict[str, str] = {}
     try:
-        for line in CONFIG_PATH.read_text(encoding="utf-8").splitlines():
+        for line in config_path().read_text(encoding="utf-8").splitlines():
             line = line.strip()
             if line and not line.startswith("#") and "=" in line:
                 key, value = line.split("=", 1)
@@ -153,11 +170,19 @@ def git_status(root: str) -> dict | None:
         unpushed = int(git(path, "rev-list", "HEAD", "--not", "--remotes", "--count") or "0")
     except Exception:
         pass
+    modified = 0
+    for entry in entries:
+        name = entry[3:].split(" -> ")[-1]
+        try:
+            if not name.startswith(('"', '/')) and '..' not in Path(name).parts:
+                modified = max(modified, (path / name).lstat().st_mtime)
+        except OSError:
+            pass
     additions, deletions = git_diff_stats(path)
     last_hash, subject, commit_date = "", "", ""
     try:
         last_hash, _, rest = git(path, "log", "-1", "--format=%h|%s|%cI").partition("|")
-        subject, _, commit_date = rest.partition("|")
+        subject, _, commit_date = rest.rpartition("|")
     except Exception:
         pass  # repository without commits yet
     return report_envelope(
@@ -176,6 +201,7 @@ def git_status(root: str) -> dict | None:
             "deletions": deletions,
             "changed_files": len(entries),
             "dirty": bool(entries),
+            "modified_at": dt.datetime.fromtimestamp(modified, dt.timezone.utc).isoformat() if modified else None,
             "last_commit": subject,
             "last_hash": last_hash,
             "commit_date": commit_date,
@@ -236,20 +262,30 @@ def git_log(root: str) -> dict | None:
     if not path.is_dir() or not (path / ".git").exists():
         return None
     try:
-        out = git(
-            path,
-            "log",
-            "--all",
-            "--date=short",
-            "--pretty=format:%h|%ad|%an|%D|%s",
-            "--max-count=120",
-        )
+        refs = git(path, "for-each-ref", "--format=%(objectname) %(refname:short)", "refs/heads", "refs/remotes")
+        branches = {line.split(" ", 1)[1]: line.split(" ", 1)[0] for line in refs.splitlines() if " " in line}
+        fmt = "--format=%H%x1f%P%x1f%cI%x1f%an%x1f%D%x1f%s"
+        lines = git(path, "log", "--all", "--topo-order", "--max-count=401", fmt).splitlines()
+        truncated = len(lines) > 400
+        lines = lines[:400]
+        # Include every branch tip even when it predates the history window.
+        missing = set(branches.values()) - {line.split("\x1f",1)[0] for line in lines}
+        if missing:
+            lines.extend(git(path, "log", "--no-walk", fmt, *sorted(missing)).splitlines())
     except Exception:
-        return None  # repository without commits yet or git failure
-    commits = [line for line in out.splitlines() if line.strip()]
-    if not commits:
         return None
-    return report_envelope("git-log", path, {"commits": commits})
+    graph, commits = [], []
+    for line in lines:
+        fields = line.split("\x1f", 5)
+        if len(fields) != 6:
+            continue
+        oid, parents, date, author, refs, subject = fields
+        graph.append([oid, parents.split(), date, author, subject])
+        commits.append("|".join((oid[:8], date[:10], author, refs, subject)))
+    if not graph:
+        return None
+    return report_envelope("git-log", path, {"commits": commits[:120], "graph": graph,
+                           "branches": branches, "truncated": truncated})
 
 
 def configured_roots(cfg: dict[str, str]) -> list[str]:
@@ -301,7 +337,7 @@ def repository_roots(cfg: dict[str, str]) -> list[Path]:
         try:
             candidates = discover_repositories(root)
         except Exception as error:
-            print(f"agent: discovery failed for {root}: {error}", file=sys.stderr)
+            print(f"relay: discovery failed for {root}: {error}", file=sys.stderr)
             candidates = [Path(root).expanduser()]
         for candidate in candidates:
             normalized = str(candidate)
@@ -323,7 +359,7 @@ def collect_root(root: Path, include_logs: bool) -> list[dict]:
             if log:
                 reports.append(log)
     except Exception as error:
-        print(f"agent: skip {root}: {error}", file=sys.stderr)
+        print(f"relay: skip {root}: {error}", file=sys.stderr)
     return reports
 
 
@@ -350,7 +386,7 @@ def collect(cfg: dict[str, str], include_logs: bool = True) -> list[dict]:
     return reports
 
 
-def agent_info(cfg: dict[str, str]) -> dict:
+def relay_info(cfg: dict[str, str]) -> dict:
     try:
         computer_id = int(cfg.get("HUB_COMPUTER_ID") or 0)
     except (TypeError, ValueError):
@@ -368,26 +404,60 @@ def send_payload(cfg: dict[str, str], reports: list[dict]) -> dict:
     if not url or not token:
         raise RuntimeError(
             "Configurazione mancante: imposta HUB_URL e HUB_TOKEN "
-            f"in {CONFIG_PATH} o nell'ambiente"
+            f"in {config_path()} o nell'ambiente"
         )
-    payload = json.dumps({"agent": agent_info(cfg), "reports": reports}).encode("utf-8")
+    # Only the owner's authenticated relay-state receives this temporary key.
+    # Do not mutate RelayState or include the key in local responses.
+    if url.startswith(("https://", "http://localhost:", "http://127.0.0.1:")):
+        key = relay_key(cfg, int(time.time()) // 600)
+        reports = [dict(r, data=dict(r["data"], relay_key=key)) if r["kind"] == "heartbeat" else r for r in reports]
+    payload = json.dumps({"relay": relay_info(cfg), "reports": reports}).encode("utf-8")
     separator = "&" if "?" in url else "?"
-    request = urllib.request.Request(
-        url + separator + "api=agent-report",
-        data=payload,
-        headers={
-            "Accept": "application/json",
-            "Content-Type": "application/json",
-            "Authorization": "Bearer " + token,
-            "User-Agent": "project-hub-agent/" + VERSION,
-        },
-    )
-    with urllib.request.urlopen(request, timeout=15) as response:
-        return json.loads(response.read() or b"{}")
+    headers = {
+        "Accept": "application/json",
+        "Content-Type": "application/json",
+        "Authorization": "Bearer " + token,
+        "User-Agent": "project-hub-relay/" + VERSION,
+    }
+    # Nuovo nome canonico relay-report; fallback al nome legacy agent-report
+    # per la transizione verso server non ancora aggiornati.
+    for action in ("relay-report", "agent-report"):
+        request = urllib.request.Request(
+            url + separator + "api=" + action,
+            data=payload,
+            headers=headers,
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=15) as response:
+                return json.loads(response.read() or b"{}")
+        except Exception:
+            if action == "agent-report":
+                raise
 
 
 def send(cfg: dict[str, str]) -> dict:
     return send_payload(cfg, collect(cfg, include_logs=True))
+
+
+def poll_update_requested(cfg: dict[str, str]) -> bool:
+    """Leggero check per aggiornamenti in coda: consuma la richiesta pendente."""
+    url = cfg.get("HUB_URL", "").rstrip("/")
+    token = cfg.get("HUB_TOKEN", "")
+    if not url or not token:
+        return False
+    request = urllib.request.Request(
+        url + ("&" if "?" in url else "?") + "api=relay-poll",
+        headers={
+            "Accept": "application/json",
+            "Authorization": "Bearer " + token,
+            "User-Agent": "project-hub-relay/" + VERSION,
+        },
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=TIMEOUT) as response:
+            return bool(json.loads(response.read() or b"{}").get("update"))
+    except Exception:
+        return False
 
 
 class RelayState:
@@ -400,10 +470,12 @@ class RelayState:
 
     def update(self, reports: list[dict]) -> None:
         with self.lock:
-            self.reports = {
-                (str(report.get("kind") or ""), str(report.get("path") or "")): report
-                for report in reports
-            }
+            # Fast scans omit logs. Retain the last graph for roots still monitored.
+            paths = {r.get("path") for r in reports if r.get("kind") == "git-status"
+                     and not r.get("data", {}).get("missing")}
+            previous = {k:v for k,v in self.reports.items() if k[0] == "git-log" and k[1] in paths}
+            previous.update({(str(r.get("kind") or ""), str(r.get("path") or "")): r for r in reports})
+            self.reports = previous
             self.generated_at = utc_now()
 
     def snapshot(self) -> list[dict]:
@@ -411,84 +483,162 @@ class RelayState:
             return list(self.reports.values())
 
 
+def relay_key(cfg, epoch):
+    token = cfg.get("HUB_TOKEN", "")
+    return hmac.digest(token.encode(), f"project-hub/relay/v1/{epoch}".encode(), "sha256").hex() if token else ""
+
+
 def origin_matches_hub(cfg: dict[str, str], origin: str) -> bool:
     hub = urlparse(cfg.get("HUB_URL", ""))
-    candidate = urlparse(origin)
-    if hub.scheme not in ("http", "https") or not hub.hostname:
+    if not origin or hub.scheme not in ("https", "http") or not hub.hostname:
         return False
-    if candidate.scheme != hub.scheme or (candidate.hostname or "").lower() != hub.hostname.lower():
-        return False
-    default_ports = {"http": 80, "https": 443}
-    hub_port = hub.port or default_ports[hub.scheme]
-    candidate_port = candidate.port or default_ports.get(candidate.scheme, 0)
-    return candidate_port == hub_port
+    if origin == f"{hub.scheme}://{hub.netloc}":
+        return True
+    allowed = cfg.get("HUB_RELAY_ORIGINS", "").split(",")
+    return bool(re.fullmatch(r"https?://(?:localhost|127\.0\.0\.1|\[::1\])(?::[0-9]{1,5})?", origin)
+                and origin in [item.strip() for item in allowed])
+
 
 
 def schedule_watch_restart(script: Path) -> bool:
     """Restart the watch process after the HTTP response has been flushed."""
-    if not hasattr(os, "fork"):
-        return False
-    parent_pid = os.getpid()
     args = [sys.executable, str(script), "watch", *sys.argv[2:]]
-    try:
-        pid = os.fork()
-    except OSError:
-        return False
-    if pid != 0:
-        return True
-    try:
-        os.setsid()
-        os.closerange(3, 4096)
-        time.sleep(1)
-        try:
-            os.kill(parent_pid, signal.SIGTERM)
-        except ProcessLookupError:
-            pass
-        time.sleep(0.5)
+    # Keep the same PID so service managers keep tracking the process.
+    def restart():
         os.execv(args[0], args)
-    except BaseException:
-        os._exit(1)
+    timer = threading.Timer(1.0, restart)
+    timer.daemon = True
+    timer.start()
     return True
 
 
-def update_agent_installation(cfg: dict[str, str]) -> dict:
-    """Download the current agent from the hub, validate it and restart watch."""
-    hub_url = cfg.get("HUB_URL", "").rstrip("/")
-    if not hub_url:
-        raise RuntimeError("HUB_URL non configurato")
-    script = Path(__file__).resolve()
-    request = urllib.request.Request(
-        hub_url + "?api=agent-source",
-        headers={"User-Agent": "project-hub-agent/" + VERSION},
+def report_update_outcome(cfg: dict[str, str], status: str, **extra) -> None:
+    """Conferma di ricezione ed esito dell'aggiornamento verso la hub.
+
+    Best-effort: un relay offline non deve fallire l'aggiornamento per questo.
+    """
+    try:
+        envelope = {
+            "kind": "update",
+            "observed_at": utc_now(),
+            "data": {"status": status, "version": VERSION, **extra},
+        }
+        send_payload(cfg, [envelope])
+    except Exception as error:
+        print(f"relay: esito aggiornamento non inviato ({status}): {error}", file=sys.stderr)
+
+
+def apply_update_command(cfg: dict[str, str]) -> dict:
+    """Conferma, scarica, applica e riporta l'esito di un comando di aggiornamento.
+
+    Il riavvio è responsabilità del chiamante: il watch lo schedula, il report
+    one-shot termina e la prossima esecuzione userà il file nuovo.
+    """
+    if not cfg.get("HUB_URL", "").startswith("https://"):
+        report_update_outcome(cfg, "failed", error="Per aggiornare il relay serve un server HTTPS")
+        raise RuntimeError("Per aggiornare il relay serve un server HTTPS")
+    report_update_outcome(cfg, "received")
+    try:
+        result = update_relay_installation(cfg)
+    except Exception as error:
+        report_update_outcome(cfg, "failed", error=str(error))
+        raise
+    report_update_outcome(
+        cfg,
+        "applied" if result.get("changed") else "unchanged",
+        version_before=result.get("version_before", ""),
+        version_after=result.get("version_after", ""),
     )
-    with urllib.request.urlopen(request, timeout=20) as response:
-        source = response.read()
+    return result
+
+
+def update_relay_installation(cfg: dict[str, str]) -> dict:
+    """Download the current relay from the hub, validate it and replace the file.
+
+    Non schedula il riavvio: i report di esito devono partire prima che il
+    processo venga sostituito, quindi il riavvio lo decide il chiamante.
+    """
+    hub_url = cfg.get("HUB_URL", "").rstrip("/")
+    if not hub_url.startswith("https://"):
+        raise RuntimeError("Per aggiornare il relay serve un server HTTPS")
+    script = Path(__file__).resolve()
+    source = b""
+    separator = "&" if "?" in hub_url else "?"
+    for action in ("relay-source", "agent-source"):
+        request = urllib.request.Request(
+            hub_url + separator + "api=" + action,
+            headers={"User-Agent": "project-hub-relay/" + VERSION},
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=20) as response:
+                if urlparse(response.geturl()).netloc != urlparse(hub_url).netloc or not response.geturl().startswith("https://"):
+                    raise RuntimeError("Origine aggiornamento non autorizzata")
+                candidate = response.read()
+            # Un'azione sconosciuta restituisce la pagina HTML: scarta e prova il nome legacy.
+            if len(candidate) >= 1000 and b'VERSION = "' in candidate:
+                source = candidate
+                break
+        except Exception:
+            if action == "agent-source":
+                raise
+    if not source:
+        raise RuntimeError("sorgente relay non disponibile")
     if len(source) < 1000 or b'VERSION = "' not in source:
-        raise RuntimeError("sorgente agent scaricato non valido")
+        raise RuntimeError("sorgente relay scaricato non valido")
+    version = re.search(rb'^VERSION = "([0-9.]+)"', source, re.M)
+    if not version or tuple(map(int, version[1].split(b"."))) < tuple(map(int, VERSION.split("."))):
+        raise RuntimeError("Versione remota precedente o non valida")
     compile(source, str(script), "exec")
     current = script.read_bytes()
     changed = source != current
-    if changed:
-        backup = script.with_name(script.name + ".bak")
-        backup.write_bytes(current)
-        temporary = script.with_name(script.name + ".tmp")
-        temporary.write_bytes(source)
-        os.chmod(temporary, script.stat().st_mode & 0o777)
-        os.replace(temporary, script)
-    restarted = schedule_watch_restart(script)
+    if not changed:
+        return {"changed": False, "version_before": VERSION, "version_after": version[1].decode(), "script": str(script)}
+    backup = script.with_name(script.name + ".bak")
+    backup.write_bytes(current)
+    temporary = script.with_name(script.name + ".tmp")
+    temporary.write_bytes(source)
+    os.chmod(temporary, script.stat().st_mode & 0o777)
+    os.replace(temporary, script)
     return {
         "changed": changed,
-        "restart_scheduled": restarted,
         "version_before": VERSION,
+        "version_after": version[1].decode(),
+        "script": str(script),
     }
 
 
 def make_relay_handler(cfg: dict[str, str], state: RelayState, intervals: dict[str, int], on_reports=None, on_update=None, update_token: str = ""):
+    used = {}
+    proof_lock = threading.Lock()
+
     class RelayHandler(BaseHTTPRequestHandler):
         server_version = "ProjectHubRelay/" + VERSION
 
         def log_message(self, fmt: str, *args) -> None:
             print("relay: " + fmt % args, file=sys.stderr)
+
+        def authorized(self):
+            origin = self.headers.get("Origin", "")
+            if not origin_matches_hub(cfg, origin):
+                return False
+            proof = self.headers.get("X-Project-Hub-Proof", "")
+            if not re.fullmatch(r"[0-9]{10}:[a-f0-9]{32}:[a-f0-9]{64}", proof):
+                return False
+            stamp, nonce, mac = proof.split(":")
+            now = int(time.time())
+            if abs(now - int(stamp)) > 30 or not cfg.get("HUB_TOKEN"):
+                return False
+            message = f"{origin}\n{self.command}\n{self.path}\n{stamp}\n{nonce}".encode()
+            if not any(hmac.compare_digest(mac, hmac.digest(relay_key(cfg, epoch).encode(), message, "sha256").hex())
+                       for epoch in (now // 600, now // 600 - 1)):
+                return False
+            with proof_lock:
+                for key in [k for k, expiry in used.items() if expiry < now]:
+                    del used[key]
+                if nonce in used:
+                    return False
+                used[nonce] = int(stamp) + 30
+            return True
 
         def cors_headers(self) -> None:
             origin = self.headers.get("Origin", "")
@@ -507,19 +657,26 @@ def make_relay_handler(cfg: dict[str, str], state: RelayState, intervals: dict[s
             self.wfile.write(body)
 
         def do_OPTIONS(self) -> None:  # noqa: N802 - stdlib handler API
+            if not origin_matches_hub(cfg, self.headers.get("Origin", "")):
+                self.send_json({"error": "origine non autorizzata"}, 403)
+                return
             self.send_response(204)
             self.cors_headers()
             self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-            self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Project-Hub-Relay-Token")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Project-Hub-Relay-Token, X-Project-Hub-Proof")
             self.send_header("Access-Control-Max-Age", "600")
             if self.headers.get("Access-Control-Request-Private-Network", "").lower() == "true":
                 self.send_header("Access-Control-Allow-Private-Network", "true")
             self.end_headers()
 
         def do_GET(self) -> None:  # noqa: N802 - stdlib handler API
-            path = urlparse(self.path).path
+            if not self.authorized():
+                self.send_json({"error": "accesso relay negato"}, 403)
+                return
+            path = self.path
             if path == "/health":
-                self.send_json({"ok": True, "agent": agent_info(cfg), "time": utc_now()})
+                info = relay_info(cfg)
+                self.send_json({"ok": True, "relay": info, "agent": info, "time": utc_now()})
                 return
             if path == "/reports":
                 if on_reports:
@@ -529,10 +686,12 @@ def make_relay_handler(cfg: dict[str, str], state: RelayState, intervals: dict[s
                             scan_done.wait(RELAY_SCAN_WAIT)
                     except Exception as error:
                         print(f"relay: refresh trigger failed: {error}", file=sys.stderr)
+                info = relay_info(cfg)
                 self.send_json(
                     {
                         "ok": True,
-                        "agent": agent_info(cfg),
+                        "relay": info,
+                        "agent": info,  # retrocompatibilità con frontend precedenti
                         "generated_at": state.generated_at,
                         "intervals": intervals,
                         "update_token": update_token,
@@ -543,13 +702,12 @@ def make_relay_handler(cfg: dict[str, str], state: RelayState, intervals: dict[s
             self.send_json({"error": "not found"}, 404)
 
         def do_POST(self) -> None:  # noqa: N802 - stdlib handler API
-            path = urlparse(self.path).path
+            if not self.authorized():
+                self.send_json({"error": "accesso relay negato"}, 403)
+                return
+            path = self.path
             if path != "/update":
                 self.send_json({"error": "not found"}, 404)
-                return
-            origin = self.headers.get("Origin", "")
-            if origin and not origin_matches_hub(cfg, origin):
-                self.send_json({"error": "origine non autorizzata"}, 403)
                 return
             supplied = self.headers.get("X-Project-Hub-Relay-Token", "")
             if not update_token or not hmac.compare_digest(supplied, update_token):
@@ -570,11 +728,13 @@ def make_relay_handler(cfg: dict[str, str], state: RelayState, intervals: dict[s
 
 def start_relay(cfg: dict[str, str], state: RelayState, intervals: dict[str, int], on_reports=None, on_update=None, update_token: str = "") -> ThreadingHTTPServer:
     bind = cfg.get("HUB_RELAY_BIND") or "127.0.0.1"
+    if bind not in ("127.0.0.1", "localhost"):
+        raise OSError("relay consentito solo su loopback")
     port = int_cfg(cfg, "HUB_RELAY_PORT", DEFAULT_RELAY_PORT)
     server = ThreadingHTTPServer((bind, port), make_relay_handler(cfg, state, intervals, on_reports, on_update, update_token))
     thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.5}, daemon=True)
     thread.start()
-    print(f"agent: relay locale su http://{bind}:{port}/reports", file=sys.stderr)
+    print(f"relay: relay locale su http://{bind}:{port}/reports", file=sys.stderr)
     return server
 
 
@@ -595,7 +755,7 @@ def watch(cfg: dict[str, str], server_interval: int, local_interval: int) -> Non
             if with_logs:
                 scan_state["logs_at"] = completed
         except Exception as error:
-            print(f"agent: scan failed: {error}", file=sys.stderr)
+            print(f"relay: scan failed: {error}", file=sys.stderr)
         finally:
             with scan_lock:
                 scan_state["active"] = False
@@ -628,7 +788,12 @@ def watch(cfg: dict[str, str], server_interval: int, local_interval: int) -> Non
                 raise RuntimeError("aggiornamento già in corso")
             update_state["running"] = True
         try:
-            return update_agent_installation(cfg)
+            result = apply_update_command(cfg)
+            # Il riavvio parte solo dopo l'invio dell'esito: apply_update_command
+            # riporta applied/unchanged/failed prima di arrivare qui.
+            if result.get("changed"):
+                result["restart_scheduled"] = schedule_watch_restart(Path(result["script"]))
+            return result
         finally:
             with update_lock:
                 update_state["running"] = False
@@ -637,13 +802,22 @@ def watch(cfg: dict[str, str], server_interval: int, local_interval: int) -> Non
     try:
         start_relay(cfg, state, intervals, request_scan, request_update, update_token)
     except OSError as error:
-        print(f"agent: relay locale non avviato ({error}); continuo con i report al server", file=sys.stderr)
+        print(f"relay: relay locale non avviato ({error}); continuo con i report al server", file=sys.stderr)
 
     next_push = 0.0
     next_log_push = 0.0
+    next_poll = 0.0
+    poll_interval = int_cfg(cfg, "HUB_POLL_INTERVAL", DEFAULT_POLL_INTERVAL)
     log_interval = int_cfg(cfg, "HUB_LOG_INTERVAL", DEFAULT_LOG_INTERVAL)
     while True:
         now = time.time()
+        if now >= next_poll:
+            next_poll = now + poll_interval
+            try:
+                if poll_update_requested(cfg):
+                    request_update()
+            except Exception as error:
+                print(f"relay: update poll failed: {error}", file=sys.stderr)
         if now >= next_push:
             try:
                 include_logs = now >= next_log_push
@@ -658,11 +832,16 @@ def watch(cfg: dict[str, str], server_interval: int, local_interval: int) -> Non
                     scan_state["completed_at"] = completed
                     if include_logs:
                         scan_state["logs_at"] = completed
-                send_payload(cfg, reports)
+                response = send_payload(cfg, reports)
+                if response.get("update_requested") is True:
+                    try:
+                        request_update()
+                    except Exception as error:
+                        print(f"relay: update failed: {error}", file=sys.stderr)
                 if include_logs:
                     next_log_push = now + log_interval
             except Exception as error:
-                print(f"agent: report failed: {error}", file=sys.stderr)
+                print(f"relay: report failed: {error}", file=sys.stderr)
             next_push = now + server_interval
         time.sleep(1)
 
@@ -679,7 +858,15 @@ def main() -> None:
         watch(cfg, server_interval, local_interval)
         return
     if command == "report":
-        print(json.dumps(send(cfg), ensure_ascii=False))
+        result = send(cfg)
+        print(json.dumps(result, ensure_ascii=False))
+        # Anche i relay intermittenti onorano l'aggiornamento remoto: il file viene
+        # sostituito e la prossima esecuzione userà la versione nuova (niente riavvio).
+        if result.get("update_requested") is True:
+            try:
+                apply_update_command(cfg)
+            except Exception as error:
+                print(f"relay: update failed: {error}", file=sys.stderr)
         return
     sys.exit(f"Uso: {sys.argv[0]} [report|watch [secondi-server] [secondi-locali]]")
 

@@ -16,14 +16,15 @@ function mountForceGraph(viewport, data, connections, activate) {
     const radius = 24 * Math.sqrt(index);
     const button = document.createElement('button');
     button.type = 'button';
-    button.className = 'graph-dot ' + item.type;
+    button.className = 'graph-dot ' + item.type + (item.dirty ? ' dirty' : '');
+    button.dataset[item.type] = item.id;
     button.setAttribute('aria-label', (item.type === 'machine' ? 'Filtra per macchina ' : 'Apri progetto ') + item.name);
     const label = document.createElement('span');
     label.textContent = item.name;
     button.append(label);
     stage.append(button);
     const node = {...item, x: Math.cos(angle) * radius, y: Math.sin(angle) * radius,
-      vx:0, vy:0, button, degree:0};
+      vx:0, vy:0, button, label, degree:0};
     nodeByKey.set(item.key, node);
     nodeByButton.set(button, node);
     button.onclick = () => activate(node);
@@ -38,47 +39,64 @@ function mountForceGraph(viewport, data, connections, activate) {
     return {a,b,line};
   });
   for (const node of nodes) {
+    function highlight(active) {
+      placeLabels();
+      for (const edge of edges) {
+        if (edge.a !== node && edge.b !== node) continue;
+        edge.line.classList.toggle('neighbor',active);
+        (edge.a === node ? edge.b : edge.a).button.classList.toggle('neighbor',active);
+      }
+    }
+    node.button.onfocus = node.button.onblur = placeLabels;
+    node.button.onpointerenter = () => highlight(true);
+    node.button.onpointerleave = () => highlight(false);
     node.button.style.setProperty('--dot-size', (11 + Math.min(node.degree, 8) * 1.5) + 'px');
   }
   let panX = 0, panY = 0, zoom = 1;
   let gesture = null, frame = 0, remaining = 0, suppressClick = false;
   let cameraTouched = false;
-  const cellSize = 130;
+
+  const REPULSION = 18000, CENTERING = .003, MIN_SEPARATION = 64;
+  const LINK_LENGTH = 135, SPRING = .035;
 
   function step() {
-    const grid = new Map();
     for (const n of nodes) {
-      const col = Math.floor(n.x / cellSize), row = Math.floor(n.y / cellSize);
-      const key = col + ',' + row;
-      if (!grid.has(key)) grid.set(key, []);
-      grid.get(key).push(n);
-      n.col = col;
-      n.row = row;
+      n.vx -= n.x * CENTERING;
+      n.vy -= n.y * CENTERING;
     }
-    for (const n of nodes) {
-      n.vx -= n.x * .0018;
-      n.vy -= n.y * .0018;
-      for (let x = n.col - 1; x <= n.col + 1; x++) {
-        for (let y = n.row - 1; y <= n.row + 1; y++) {
-          for (const other of grid.get(x + ',' + y) || []) {
-            if (other === n) continue;
-            const dx = n.x - other.x, dy = n.y - other.y;
-            const distance = Math.max(5, Math.hypot(dx, dy));
-            if (distance > cellSize) continue;
-            const push = Math.min(5, 2800 / (distance * distance)) / distance;
-            n.vx += dx * push;
-            n.vy += dy * push;
+    for (let i = 0; i < nodes.length; i++) {
+      const n = nodes[i];
+      for (let j = i + 1; j < nodes.length; j++) {
+        const other = nodes[j];
+        const dx = other.x - n.x, dy = other.y - n.y;
+        const r2 = dx * dx + dy * dy;
+        const soft = r2 + 18 * 18;
+        const push = REPULSION / (soft * Math.sqrt(soft));
+        const ax = dx * push, ay = dy * push;
+        n.vx -= ax; n.vy -= ay;
+        other.vx += ax; other.vy += ay;
+        const distance = Math.sqrt(r2);
+        if (distance < MIN_SEPARATION) {
+          if (distance > 0.01) {
+            const spread = (MIN_SEPARATION - distance) / distance * .5;
+            n.x -= dx * spread; n.y -= dy * spread;
+            other.x += dx * spread; other.y += dy * spread;
+          } else {
+            const kick = i % 2 ? 4 : -4;
+            n.x -= kick; n.y -= kick * .37;
+            other.x += kick; other.y += kick * .37;
           }
         }
       }
     }
     for (const {a,b} of edges) {
-      const dx = b.x - a.x, dy = b.y - a.y, distance = Math.max(1, Math.hypot(dx,dy));
-      const spring = (distance - 92) * .017 / (distance * Math.sqrt(Math.max(a.degree,b.degree)));
-      a.vx += dx * spring;
-      a.vy += dy * spring;
-      b.vx -= dx * spring;
-      b.vy -= dy * spring;
+      const dx = b.x - a.x, dy = b.y - a.y;
+      // Distribute tension across a machine's links so hubs stay stable.
+      const distance = Math.max(.01, Math.hypot(dx, dy));
+      const pull = SPRING * (distance - LINK_LENGTH) / distance;
+      const ax = dx * pull, ay = dy * pull;
+      a.vx += ax / a.degree; a.vy += ay / a.degree;
+      b.vx -= ax / b.degree; b.vy -= ay / b.degree;
     }
     for (const n of nodes) {
       if (gesture?.node === n && gesture.moved) {
@@ -92,7 +110,38 @@ function mountForceGraph(viewport, data, connections, activate) {
     }
   }
 
+  function placeLabels() {
+    // Labels keep their pixel size when the camera zooms.
+    const boxes = [];
+    const items = nodes.map(n => {
+      const x = n.x * zoom, y = n.y * zoom;
+      const gap = 10 + Math.min(n.degree, 8) * .75;
+      boxes.push([x-gap, y-gap, x+gap, y+gap, n]);
+      return {n, x, y, gap, w:n.label.offsetWidth, h:n.label.offsetHeight,
+        active:n.button.matches(':hover') ? 2 : Number(n.button.matches(':focus-visible'))};
+    });
+    items.sort((a,b) => b.active - a.active || b.n.degree - a.n.degree);
+    for (const {n,x,y,gap,w,h,active} of items) {
+      const candidates = [[0,gap],[0,-gap-h],[gap+w/2,-h/2],[-gap-w/2,-h/2],
+        [w/3,gap],[-w/3,gap],[w/3,-gap-h],[-w/3,-gap-h]];
+      let placed = false;
+      for (const [dx,dy] of candidates) {
+        const l = x+dx-w/2, t = y+dy, r = l+w, b = t+h;
+        if (boxes.some(([left,top,right,bottom,owner]) =>
+          owner !== n && (!active || !owner) &&
+          l < right+2 && r > left-2 && t < bottom+2 && b > top-2)) continue;
+        boxes.push([l,t,r,b]);
+        n.label.style.left = (15+dx)+'px';
+        n.label.style.top = (15+dy)+'px';
+        placed = true;
+        break;
+      }
+      n.label.style.visibility = placed ? 'visible' : 'hidden';
+    }
+  }
+
   function paint() {
+    placeLabels();
     stage.style.transform = 'translate(' + panX + 'px,' + panY + 'px)';
     for (const n of nodes) {
       n.button.style.left = n.x * zoom + 'px';

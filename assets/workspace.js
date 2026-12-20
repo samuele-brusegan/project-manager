@@ -17,12 +17,16 @@ const hubIcons = {
 function hubIcon(name) {
   return '<svg viewBox="0 0 16 16" aria-hidden="true">' + hubIcons[name] + '</svg>';
 }
+function hubPreferenceKey() {
+  const authority = document.body.dataset.authority;
+  return 'hub-prefs-' + (authority ? authority + ':' : '') + currentUser.id;
+}
 function hubPrefs() {
-  try { return JSON.parse(localStorage.getItem('hub-prefs-' + currentUser.id)) || {}; }
+  try { return JSON.parse(localStorage.getItem(hubPreferenceKey())) || {}; }
   catch { return {}; }
 }
 function hubSet(key, value) {
-  localStorage.setItem('hub-prefs-' + currentUser.id, JSON.stringify({...hubPrefs(), [key]:value}));
+  localStorage.setItem(hubPreferenceKey(), JSON.stringify({...hubPrefs(), [key]:value}));
   render();
 }
 function togglePin(id) {
@@ -44,12 +48,15 @@ function projectTile(p, pins, compact = false) {
   const machines = new Set((p.locations || []).map(l => l.computer_id).filter(Boolean)).size;
   const pinned = pins.includes(p.id);
   const repo = p.repo_url ? '<a class="tile-link" href="' + esc(safeUrl(p.repo_url)) + '" target="_blank" rel="noopener noreferrer">Repository ↗</a>' : '';
-  return `<article class="hub-project ${compact ? 'compact' : ''}">
+  return `<article data-project="${p.id}" class="hub-project ${compact ? 'compact' : ''}">
     <div class="hub-project-top"><span class="entity project-entity">${hubIcon('folder')}</span>
       <button class="icon-btn pin-control" type="button" aria-pressed="${pinned}" aria-label="${pinned ? 'Sblocca' : 'Fissa'} ${esc(p.name)}" title="${pinned ? 'Rimuovi dai preferiti' : 'Fissa nei preferiti'}" onclick="togglePin(${p.id})">${hubIcon('pin')}</button></div>
     <h3><button type="button" onclick="detail(${p.id})">${esc(p.name)}</button></h3>
     ${!compact && p.description ? `<p class="tile-description">${esc(p.description)}</p>` : ''}
+    ${activityLine(p)}
     <div class="tile-status">${stampFor(p)}${p.member_role !== 'owner' ? '<span title="Progetto condiviso">' + hubIcon('people') + ' Condiviso</span>' : ''}</div>
+    ${repoDivergence(p) ? '<strong class="machine-change">Commit diversi sullo stesso branch</strong>' : ''}
+    ${(p.locations || []).slice().sort(repoLocationCompare).map(l => repoCard(l, p.id, false, true)).join('')}
     <div class="tile-meta"><span class="${late ? 'urgent' : ''}">${open.length} task aperti${late ? ' · ' + late + ' scaduti' : ''}</span><span>${hubIcon('machine')} ${machines}</span>${repo}</div>
   </article>`;
 }
@@ -82,7 +89,7 @@ function repoAttentionEntries(matching) {
   for (const p of projects) {
     if (matching && !matching.has(p.id)) continue;
     for (const l of p.locations || []) {
-      const rep = agentReportFor(l, 'git-status');
+      const rep = relayReportFor(l, 'git-status');
       if (!rep) continue;
       const key = keyFor(l.computer_id, l.folder);
       if (seen.has(key)) continue;
@@ -91,7 +98,7 @@ function repoAttentionEntries(matching) {
       if (row) rows.push(row);
     }
   }
-  for (const rep of agentState) {
+  for (const rep of relayReports) {
     if (rep.kind !== 'git-status' || !rep.path) continue;
     const key = keyFor(rep.computer_id, rep.path);
     if (seen.has(key)) continue;
@@ -125,7 +132,7 @@ function repoAttentionBadges(row) {
 function repoDivergence(project) {
   if (!project) return '';
   const states = (project.locations || []).map(location => {
-    const data = agentReportFor(location, 'git-status')?.data;
+    const data = relayReportFor(location, 'git-status')?.data;
     return {computer: location.computer_id, branch: data?.branch, hash: data?.last_hash};
   }).filter(x => x.computer && x.branch && x.hash);
   for (let i = 0; i < states.length; i++) for (let j = i + 1; j < states.length; j++) {
@@ -185,7 +192,7 @@ function showAttentionPage() {
 function repoAttentionSection(rows) {
   attentionRows = rows;
   const hasReports = projects.some(p => (p.locations || []).some(l => {
-    const rep = agentReportFor(l, 'git-status');
+    const rep = relayReportFor(l, 'git-status');
     return rep && rep.data && !rep.data.missing && !rep.data.error;
   }));
   if (!rows.length && !hasReports) return '';
@@ -217,11 +224,12 @@ function renderHome(host, tasks, matching, prefs) {
   const max = Math.max(1, ...windows.map(([, , rows]) => rows.length));
   const attention = repoAttentionEntries(null);
   host.innerHTML = `${repoAttentionSection(attention)}<div class="command-layout">
-    <section class="command-agenda"><div class="hub-section-head"><div><h2>Da fare</h2><p>${open.length} task aperti nei progetti a cui hai accesso</p></div></div>
+    <section class="command-agenda"><div class="hub-section-head"><div><h2>Da fare</h2><p>${open.length} task aperti nei progetti a cui hai accesso</p></div>
+      <label class="priority-filter">Priorità <select id="agendaPriority"><option value="">Tutte</option>${Object.entries(PRIORITY).map(([value,label]) => `<option value="${value}" ${value === agendaPriority ? 'selected' : ''}>${label}</option>`).join('')}</select></label>
+    </div>
       <div class="agenda-tabs" role="group" aria-label="Scadenze">
         ${[['due','Entro 7 giorni'], ...windows, ['undated','Senza data'], ['all','Tutti']].map(([key,label]) => `<button type="button" aria-pressed="${key === agendaFilter}" onclick="setAgenda('${key}')">${label}${key === 'late' && windows[0][2].length ? ` <b class="urgent">${windows[0][2].length}</b>` : ''}</button>`).join('')}
       </div>
-      <label class="priority-filter">Priorità <select id="agendaPriority"><option value="">Tutte</option>${Object.entries(PRIORITY).map(([value,label]) => `<option value="${value}" ${value === agendaPriority ? 'selected' : ''}>${label}</option>`).join('')}</select></label>
       <div class="agenda-list">${agenda.slice(0,agendaLimit).map(agendaRow).join('') || '<p class="hub-empty">Nessun task con questi criteri. Seleziona Tutti per vedere anche quelli senza scadenza.</p>'}</div>
       ${agenda.length > agendaLimit ? '<button class="text-button" type="button" onclick="agendaLimit+=8;render()">Mostra altri task</button>' : ''}
     </section>
@@ -248,23 +256,27 @@ function render() {
   const matches = p => [p.name, p.description, p.repo_url, ...(p.locations || []).flatMap(l => [l.computer,l.folder]), ...(p.tasks || []).map(t => t.title)]
     .some(value => String(value ?? '').toLocaleLowerCase().includes(query));
   const list = projects.filter(p => matches(p) && (view !== 'projects' || state === 'all' || p.status === state));
-  const title = {overview:'Spazio di lavoro',projects:'Progetti',map:'Mappa',agents:'Agent'}[view];
+  const title = {overview:'Spazio di lavoro',projects:'Progetti',map:'Mappa',ports:'Porte',agents:'Relays',aiagents:'Agenti AI'}[view];
   $('#pageTitle').textContent = title;
   $('#greeting').textContent = title;
   $('#fleetLine').textContent = {
     overview:'Scadenze, attività e progetti da riprendere.',
     projects:'Cerca per nome, task, repository o percorso.',
     map:'Esplora le associazioni tra progetti e macchine.',
-    agents:'Macchine registrate e stato dei loro agent.'
+    ports:'Tutte le associazioni macchina, progetto e porta di sviluppo.',
+    agents:'Macchine registrate e stato dei loro relay.',
+    aiagents:'Collega agenti AI alle tue macchine.'
   }[view];
   $('#navCount').textContent = projects.length;
-  $('.section-head').hidden = view === 'map' || view === 'agents';
+  $('.section-head').hidden = view === 'map' || view === 'ports' || view === 'agents' || view === 'aiagents';
   $('.filters').hidden = view !== 'projects';
   $('#projectSort').hidden = view !== 'projects';
   $('#quickTaskBtn').hidden = view !== 'overview';
-  $('.home-actions').hidden = view === 'map' || view === 'agents';
+  $('.home-actions').hidden = view === 'map' || view === 'ports' || view === 'agents' || view === 'aiagents';
   if (view === 'map') { renderMap(); return; }
+  if (view === 'ports') { renderPorts(host); return; }
   if (view === 'agents') { renderComputers(host, 0); return; }
+  if (view === 'aiagents') { renderAiAgents(host); return; }
   if (view === 'overview') {
     const tasks = projects.flatMap(p => (p.tasks || []).map(t => ({...t, project:p})));
     renderHome(host, tasks, new Set(list.map(p => p.id)), prefs);
@@ -272,7 +284,7 @@ function render() {
   }
   const pins = prefs.pins || [];
   const compact = !!prefs.compact;
-  const sorted = sortList(list).sort((a,b) => Number(pins.includes(b.id)) - Number(pins.includes(a.id)));
+  const sorted = sortKey === 'stamp' ? sortList(list) : sortList(list).sort((a,b) => Number(pins.includes(b.id)) - Number(pins.includes(a.id)));
   host.innerHTML = `<div class="catalog-head"><span>${sorted.length} di ${projects.length} progetti</span><button type="button" class="secondary" aria-pressed="${compact}" onclick="hubSet('compact',${!compact})">Vista compatta</button></div>
     <div class="hub-catalog ${compact ? 'dense' : ''}">${sorted.map(p => projectTile(p,pins,compact)).join('') || '<p class="hub-empty">Nessun progetto corrisponde alla ricerca.</p>'}</div>`;
 }

@@ -16,7 +16,7 @@ root = pathlib.Path(__file__).resolve().parent.parent
 with tempfile.TemporaryDirectory() as tmp:
     shutil.copy(root / 'index.php', tmp)
     pathlib.Path(tmp, 'agent').mkdir()
-    shutil.copy(root / 'agent' / 'agent.py', pathlib.Path(tmp, 'agent'))
+    shutil.copy(root / 'agent' / 'relay.py', pathlib.Path(tmp, 'agent'))
     pathlib.Path(tmp, 'data').mkdir(mode=0o777)
     with socket.socket() as sock:
         sock.bind(('127.0.0.1', 0))
@@ -88,7 +88,12 @@ with tempfile.TemporaryDirectory() as tmp:
             reports = [{'kind':'heartbeat', 'data':{'version':'test'}}]
             reports += [{'kind':'git-status', 'path':path, 'data':{'branch':'main', 'unpushed':1, 'dirty':True}} for path in paths]
             return call(a, 'agent-report', {'agent':{'name':'Host'}, 'reports':reports}, extra_headers=auth)
-        assert agent_report(['/one', '/two'])['accepted'] == 3
+        assert call(b,'agent-update',{'computer_id':computer},user_b['csrf']).get('error')
+        assert call(a,'agent-update',{'computer_id':computer},csrf)['queued']
+        result = agent_report(['/one', '/two'])
+        assert result['accepted'] == 3 and result['update_requested']
+        assert not agent_report(['/one','/two'])['update_requested']
+        assert call(a,'list')[0]['activity_at']
         assert sorted(row['path'] for row in call(a, 'agent-state') if row['kind'] == 'git-status') == ['/one', '/two']
         assert agent_report(['/two'])['accepted'] == 2
         state = call(a, 'agent-state')

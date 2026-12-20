@@ -530,6 +530,7 @@
         state.projectId = 0; state.project = null;
     }
     window.destroyDocs = destroyDocs;
+    window.getDocumentLocation = () => ({projectId: state.projectId, docId: state.docId});
 
     // elenco nella vista dettaglio progetto (chiamata da app.js)
     async function loadDocList(pid) {

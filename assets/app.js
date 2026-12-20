@@ -3,7 +3,7 @@
 document.head.insertAdjacentHTML('beforeend', '<link rel="icon" type="image/svg+xml" href="assets/favicon.svg">');
 
 let projects = [], currentUser = null, registerMode = false, currentView = 'overview',
-    computers = [], agentState = [], githubPreviewUrl = '', csrfToken = '', agentLatestVersion = '';
+    computers = [], relayReports = [], githubPreviewUrl = '', csrfToken = '', relayLatestVersion = '';
 
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#039;'}[m]));
@@ -48,6 +48,7 @@ function isoAfter(days) {
 }
 function parseDate(v) {
   if (!v) return null;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(v)) v += 'T00:00:00Z';
   const d = new Date(String(v).replace(' ', 'T') + (String(v).includes('T') ? '' : 'Z'));
   return Number.isNaN(d.getTime()) ? null : d;
 }
@@ -107,13 +108,52 @@ function faviconMarkup(link) {
 }
 
 /* ---------- sessione ---------- */
+// Keep reloads local to this tab and account. Never persist form or editor contents.
+const reloadKey = 'projectHub:reload:' + (document.body.dataset.authority || '') + location.pathname;
+window.addEventListener('pagehide', () => {
+  if (!currentUser) return;
+  const saved = {user: currentUser.id, view: currentView};
+  if ($('#adminPage.open')) saved.admin = true;
+  else if ($('#accountPage.open')) saved.account = $('#accountPage').dataset.page || '0';
+  else if ($('#docModal.open')) saved.docs = getDocumentLocation();
+  else if ($('#detailModal.open')) saved.project = +$('#detailModal').dataset.projectId;
+  else if ($('#listPage.open')) saved.list = $('#listPage').dataset.computer || 'attention';
+  try { sessionStorage.setItem(reloadKey, JSON.stringify(saved)); } catch {}
+});
+
+function restoreWorkspace() {
+  let saved;
+  try {
+    saved = JSON.parse(sessionStorage.getItem(reloadKey));
+    sessionStorage.removeItem(reloadKey);
+  } catch { return; }
+  if (performance.getEntriesByType('navigation')[0]?.type !== 'reload' ||
+      !saved || saved.user !== currentUser.id) return;
+  if (saved.view !== currentView && [...document.querySelectorAll('.nav')].some(n => n.dataset.view === saved.view))
+    activateView(saved.view);
+  if (saved.admin && +currentUser.is_admin) openAdmin();
+  else if (saved.account) openAccount(+saved.account);
+  else if (saved.docs && projects.some(p => p.id === saved.docs.projectId)) {
+    const {projectId, docId} = saved.docs;
+    if (docId) openProjectDoc(docId, projectId);
+    else openProjectDocs(projectId);
+  } else if (saved.project) detail(saved.project);
+  else if (saved.list === 'attention') showAttentionPage();
+  else if (saved.list) showComputerProjects(+saved.list);
+}
+
 async function start() {
   try {
     const x = await api('session');
     csrfToken = x.csrf || '';
-    if (x.user) { currentUser = x.user; showApp(); await load(); }
+    if (x.user) { currentUser = x.user; showApp(); await load(); restoreWorkspace(); }
     else showLogin();
-  } catch(e) { notice(e.message, true); }
+  } catch(e) {
+    if (currentUser) return notice(e.message, true);
+    showLogin();
+    $('#authError').textContent = e.message + ' Ricarica la pagina per riprovare.';
+    $('#authForm button[type=submit], #authForm .primary').disabled = true;
+  }
 }
 function showLogin() {
   $('#loginScreen').hidden = false;
@@ -134,28 +174,37 @@ async function load() {
   $('#projectGrid').innerHTML = '<div class="manifest"><div class="skel-row"></div><div class="skel-row"></div><div class="skel-row"></div></div>';
   projects = await api('list');
   try { computers = await api('computers'); } catch(e) { computers = []; }
-  try { agentState = await api('agent-state'); } catch(e) { agentState = []; }
-  try { agentLatestVersion = (await api('agent-version')).version || ''; } catch(e) { agentLatestVersion = ''; }
+  try { relayReports = await api('agent-state'); } catch(e) { relayReports = []; }
+  setRelayGrants(relayReports);
+  try { relayLatestVersion = (await api('agent-version')).version || ''; } catch(e) { relayLatestVersion = ''; }
   render();
   refreshNotifications();
   startLocalRelay();
 }
 
 /* ---------- relay locale dell'agent ---------- */
-function localRelayEndpoints() {
-  const ports = new Set([8797]);
-  for (const row of agentState) {
-    const port = +(row.kind === 'heartbeat' && row.data ? row.data.relay_port : 0);
-    if (port > 0 && port < 65536) ports.add(port);
-  }
-  return [...ports].flatMap(port => [
-    'http://127.0.0.1:' + port + '/reports',
-    'http://localhost:' + port + '/reports'
-  ]);
+let relayGrants = [], relayRefreshAt = 0, activeRelayGrant = null;
+function setRelayGrants(rows) {
+  relayRefreshAt = Date.now() + 300000;
+  relayGrants = rows.filter(r => r.kind === 'heartbeat' && /^[a-f0-9]{64}$/.test(r.data?.relay_key))
+    .map(r => ({id:+r.computer_id, key:r.data.relay_key, port:+r.data.relay_port}))
+    .filter(g => Number.isInteger(g.port) && g.port > 0 && g.port <= 65535);
+  for (const row of rows) if (row.kind === 'heartbeat' && row.data) delete row.data.relay_key;
+}
+async function relayProof(grant, method, path) {
+  const hex = bytes => Array.from(bytes, n => n.toString(16).padStart(2,'0')).join('');
+  const nonce = hex(crypto.getRandomValues(new Uint8Array(16)));
+  const stamp = Math.floor(Date.now()/1000);
+  const encoder = new TextEncoder();
+  const key = await crypto.subtle.importKey('raw', encoder.encode(grant.key),
+    {name:'HMAC', hash:'SHA-256'}, false, ['sign']);
+  const message = [location.origin, method, path, stamp, nonce].join('\n');
+  const mac = await crypto.subtle.sign('HMAC', key, encoder.encode(message));
+  return [stamp,nonce,hex(new Uint8Array(mac))].join(':');
 }
 let relayStarted = false, relayBusy = false, relayOnline = false, relayTimer = 0,
-    relayFingerprint = '', relayEndpoint = '', relayUpdateToken = '', activeRelayComputerId = 0, relayAgentVersion = '',
-    agentUpdateBusy = false;
+    relayFingerprint = '', relayEndpoint = '', relayUpdateToken = '', activeRelayComputerId = 0, remoteRelayVersion = '',
+    relayUpdateBusy = false;
 
 function canonicalValue(value) {
   if (Array.isArray(value)) return value.map(canonicalValue);
@@ -182,9 +231,10 @@ function inferComputerId(path) {
   return 0;
 }
 function relayPayloadComputerId(payload) {
-  const direct = +(payload.agent?.computer_id || 0);
+  const relayInfo = payload.relay || payload.agent || {};
+  const direct = +(relayInfo.computer_id || 0);
   if (direct) return direct;
-  const name = String(payload.agent?.name || '').toLocaleLowerCase();
+  const name = String(relayInfo.name || '').toLocaleLowerCase();
   return +(computers.find(c => String(c.name || '').toLocaleLowerCase() === name)?.id || 0);
 }
 function buildRelayRows(payload) {
@@ -214,18 +264,18 @@ function mergeRelayRows(rows, relayComputerId) {
   const keys = new Set(rows.map(relayRowKey));
   const computerIds = new Set(rows.map(row => +row.computer_id));
   if (relayComputerId) computerIds.add(relayComputerId);
-  const before = agentState.length;
-  agentState = agentState.filter(row => !computerIds.has(+row.computer_id) || keys.has(relayRowKey(row)));
-  let changed = agentState.length !== before;
+  const before = relayReports.length;
+  relayReports = relayReports.filter(row => !computerIds.has(+row.computer_id) || keys.has(relayRowKey(row)));
+  let changed = relayReports.length !== before;
   for (const row of rows) {
     const key = relayRowKey(row);
-    const index = agentState.findIndex(existing => relayRowKey(existing) === key);
+    const index = relayReports.findIndex(existing => relayRowKey(existing) === key);
     if (index >= 0) {
-      const current = agentState[index];
+      const current = relayReports[index];
       if (!current.local_relay || canonicalJson(current.data) !== canonicalJson(row.data)) changed = true;
-      agentState[index] = {...current, ...row};
+      relayReports[index] = {...current, ...row};
     } else {
-      agentState.push(row);
+      relayReports.push(row);
       changed = true;
     }
   }
@@ -234,7 +284,7 @@ function mergeRelayRows(rows, relayComputerId) {
 function renderLocalRelayUpdate() {
   render();
   const detailId = +($('#detailModal').dataset.projectId || 0);
-  if ($('#detailModal').classList.contains('open') && detailId) detail(detailId);
+  if ($('#detailModal').classList.contains('open') && detailId && !$('#detail .history-panel') && !$('#detail input:focus') && ![...document.querySelectorAll('#detail input:not([type=checkbox])')].some(el=>el.value)) detail(detailId);
 }
 function applyLocalRelay(payload) {
   const relayComputerId = relayPayloadComputerId(payload);
@@ -244,11 +294,12 @@ function applyLocalRelay(payload) {
   if (changed || fingerprint !== relayFingerprint) renderLocalRelayUpdate();
   relayFingerprint = fingerprint;
 }
-async function fetchRelayJson(url, timeoutMs = 1400) {
+async function fetchRelayJson(url, grant, timeoutMs = 2000) {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const response = await fetch(url, {cache:'no-store', signal:controller.signal, mode:'cors', targetAddressSpace:'loopback'});
+    const response = await fetch(url, {headers:{'X-Project-Hub-Proof':await relayProof(grant,'GET','/reports')},
+      redirect:'error', credentials:'omit', cache:'no-store', signal:controller.signal, mode:'cors', targetAddressSpace:'loopback'});
     if (!response.ok) throw new Error('relay non disponibile');
     return await response.json();
   } finally {
@@ -259,22 +310,35 @@ async function pollLocalRelay() {
   if (relayBusy) return;
   relayBusy = true;
   let payload = null;
-  for (const endpoint of localRelayEndpoints()) {
+  if (Date.now() >= relayRefreshAt) {
+    try { setRelayGrants(await api('agent-state')); }
+    catch { setRelayGrants([]); relayRefreshAt = Date.now() + 30000; }
+  }
+  activeRelayGrant = null;
+  relayUpdateToken = '';
+  for (const grant of relayGrants) {
+    const endpoint = 'http://127.0.0.1:' + grant.port + '/reports';
     try {
-      const candidate = await fetchRelayJson(endpoint);
-      if (candidate?.ok && Array.isArray(candidate.reports)) {
+      const candidate = await fetchRelayJson(endpoint, grant);
+      const info = candidate.relay || candidate.agent || {};
+      if (candidate?.ok && Array.isArray(candidate.reports) && (!+info.computer_id || +info.computer_id === grant.id)) {
+        info.computer_id = grant.id;
+        candidate.relay = info;
+        activeRelayGrant = grant;
         payload = candidate;
         relayEndpoint = endpoint.slice(0, -'/reports'.length);
         relayUpdateToken = String(candidate.update_token || '');
         activeRelayComputerId = relayPayloadComputerId(candidate);
-        relayAgentVersion = String(candidate.agent?.version || '');
+        remoteRelayVersion = String(info.version || '');
         break;
       }
     } catch(e) {}
   }
   relayBusy = false;
   relayOnline = !!payload;
-  if (!payload) relayAgentVersion = '';
+  if (!payload) remoteRelayVersion = '';
+  if (payload) $('#relayAccess')?.remove();
+  if (!payload && alwaysLive() && relayGrants.length && await loopbackPermissionState() === 'prompt') showRelayAccessControl();
   if (payload?.generated_at) applyLocalRelay(payload);
   clearTimeout(relayTimer);
   relayTimer = setTimeout(pollLocalRelay, relayOnline ? 2500 : 10000);
@@ -307,39 +371,48 @@ function showRelayAccessControl() {
     button.classList.add('busy');
     await pollLocalRelay();
     button.classList.remove('busy');
-    if (relayOnline) button.remove();
+    if (relayOnline) box.remove();
     else {
       const state = await loopbackPermissionState();
       button.querySelector('span').textContent = state === 'denied'
         ? 'Accesso locale negato: riattivalo dalle impostazioni del sito del browser.'
-        : 'Relay non raggiungibile: verifica che l\'agent sia installato e attivo su questa macchina.';
+        : 'Relay non raggiungibile: verifica che il relay sia installato e attivo su questa macchina.';
     }
   };
-  document.body.append(button);
+  const box = document.createElement('div');
+  box.className = 'relay-access';
+  button.className = 'live-start';
+  button.removeAttribute('id');
+  box.id = 'relayAccess';
+  box.append(button);
+  box.insertAdjacentHTML('beforeend', livePreference());
+  document.body.append(box);
 }
 async function startLocalRelay() {
   if (relayStarted) return;
   relayStarted = true;
   const permission = await loopbackPermissionState();
-  if (permission === 'prompt') {
+  if (alwaysLive() && permission !== 'denied') return pollLocalRelay();
+  if (permission === 'prompt' && relayGrants.length) {
     showRelayAccessControl();
     return;
   }
-  if (permission === 'denied') return;
+  if (permission === 'denied' || permission === 'prompt') { relayStarted = false; return; }
   pollLocalRelay();
 }
 
 /* ---------- project ordering ---------- */
 let sortKey = 'stamp', sortDir = -1;
 function sortList(list) {
+  const times = sortKey === 'stamp' ? new Map(list.map(p => [p.id,codeActivity(p)])) : null;
   const val = p => sortKey === 'name' ? (p.name||'').toLowerCase()
     : sortKey === 'colli' ? (p.tasks||[]).filter(t=>!+t.done).length
-    : (parseDate(p.commit_date || p.updated_at)?.getTime() || 0);
+    : times.get(p.id);
   return [...list].sort((a, b) => (val(a) > val(b) ? 1 : val(a) < val(b) ? -1 : 0) * sortDir);
 }
 
 
-let mapMachine = 0;
+let mapMachine = 0, mapQuery = '', mapChanges = false;
 function renderMap() {
   const host = $('#projectGrid');
   const nodes = new Map(computers.map(c => [+c.id, c.name]));
@@ -349,14 +422,17 @@ function renderMap() {
   if (mapMachine && !nodes.has(mapMachine)) mapMachine = 0;
   const available = [...nodes].sort((a,b) => a[1].localeCompare(b[1]));
   const right = available.filter(([id]) => !mapMachine || id === mapMachine);
-  const left = projects.map(p => ({...p, edges:[...new Set((p.locations || []).map(l => +l.computer_id))].filter(id => nodes.has(id) && (!mapMachine || id === mapMachine))})).filter(p => !mapMachine || p.edges.length);
+  const left = projects.filter(p => p.name.toLowerCase().includes(mapQuery.toLowerCase()) && (!mapChanges || (p.locations||[]).some(l => {
+    const d = locationGitData(l);
+    return (!mapMachine || +l.computer_id === mapMachine) && (d.dirty || +d.unpushed || +d.behind || +d.ahead);
+  }))).map(p => ({...p, edges:[...new Set((p.locations || []).map(l => +l.computer_id))].filter(id => nodes.has(id) && (!mapMachine || id === mapMachine))})).filter(p => !mapMachine || p.edges.length);
   const graphNodes = [
-    ...left.map(p => ({key:'project-' + p.id, id:p.id, name:p.name, type:'project'})),
+    ...left.map(p => ({key:'project-' + p.id, id:p.id, name:p.name, type:'project', dirty:(p.locations||[]).some(l=>locationGitData(l).dirty)})),
     ...right.map(([id,name]) => ({key:'machine-' + id, id, name, type:'machine'}))
   ];
   const graphLinks = left.flatMap(p => p.edges.map(id => ['project-' + p.id, 'machine-' + id]));
-  host.innerHTML = `<div class="map-intro"><label>Macchina <select id="mapMachine"><option value="0">Tutte le macchine</option>${available.map(([id,name]) => `<option value="${id}" ${id === mapMachine ? 'selected' : ''}>${esc(name)}</option>`).join('')}</select></label><button type="button" class="secondary" onclick="addComputer()">${hubIcon('plus')} Registra computer</button></div>
-    <div class="map-legend"><span>${hubIcon('folder')} Progetti · ${left.length}</span><span>${hubIcon('machine')} Macchine · ${right.length}</span></div>
+  host.innerHTML = `<div class="map-intro"><input id="mapQuery" type="search" aria-label="Cerca progetto" placeholder="Cerca progetto" value="${esc(mapQuery)}"><button class="secondary" aria-pressed="${mapChanges}" onclick="mapChanges=!mapChanges;renderMap()">Da allineare</button><label>Macchina <select id="mapMachine"><option value="0">Tutte le macchine</option>${available.map(([id,name]) => `<option value="${id}" ${id === mapMachine ? 'selected' : ''}>${esc(name)}</option>`).join('')}</select></label><button type="button" class="secondary" onclick="addComputer()">${hubIcon('plus')} Registra computer</button></div>
+    <div class="map-legend"><span>${hubIcon('folder')} Progetti · ${left.length}</span><span>${hubIcon('machine')} Macchine · ${right.length}</span><span>${graphLinks.length} collegamenti</span><span class="machine-change">● Modifiche locali</span></div>
     ${graphNodes.length ? `<div class="force-map">
       <div id="graphViewport" class="graph-viewport" role="group" aria-label="Grafo dei progetti e delle macchine"></div>
       <div class="graph-controls" role="group" aria-label="Zoom e posizione">
@@ -366,6 +442,13 @@ function renderMap() {
       </div>
     </div>` : '<p class="hub-empty">Associa un percorso a un progetto per costruire la mappa.</p>'}
     <details class="map-list" ${mapMachine ? 'open' : ''}><summary>Percorsi e gestione computer</summary><div id="mapComputers"></div></details>`;
+  $('#mapQuery').oninput = e => {
+    mapQuery = e.target.value;
+    const pos = e.target.selectionStart;
+    renderMap();
+    $('#mapQuery').focus();
+    $('#mapQuery').setSelectionRange(pos,pos);
+  };
   $('#mapMachine').onchange = e => selectMachine(+e.target.value);
   if (graphNodes.length) {
     mountForceGraph($('#graphViewport'), graphNodes, graphLinks, node => {
@@ -384,10 +467,10 @@ function selectMachine(id) {
   $('#mapMachine').focus();
 }
 function heartbeatFor(computerId) {
-  return agentState.find(row => +row.computer_id === +computerId && row.kind === 'heartbeat');
+  return relayReports.find(row => +row.computer_id === +computerId && row.kind === 'heartbeat');
 }
-function agentVersionFor(computerId) {
-  if (relayOnline && +activeRelayComputerId === +computerId && relayAgentVersion) return relayAgentVersion;
+function relayVersionFor(computerId) {
+  if (relayOnline && +activeRelayComputerId === +computerId && remoteRelayVersion) return remoteRelayVersion;
   return String(heartbeatFor(computerId)?.data?.version || '');
 }
 function versionNewer(latest, current) {
@@ -399,46 +482,129 @@ function versionNewer(latest, current) {
   }
   return false;
 }
-function agentUpdateAvailable(computerId) {
+function relayUpdateAvailable(computerId) {
   const computer = computers.find(c => +c.id === +computerId);
-  if (!computer || (!+computer.has_agent && !heartbeatFor(computerId))) return false;
-  const current = agentVersionFor(computerId);
-  return !!(agentLatestVersion && (!current || versionNewer(agentLatestVersion, current)));
+  if (!computer || (!+computer.has_relay && !heartbeatFor(computerId))) return false;
+  const current = relayVersionFor(computerId);
+  return !!(relayLatestVersion && (!current || versionNewer(relayLatestVersion, current)));
 }
 function canLiveUpdateComputer(computerId) {
   return !!(relayOnline && relayEndpoint && relayUpdateToken && +activeRelayComputerId === +computerId);
 }
-function agentTag(c, inUse) {
+function updateReportFor(computerId) {
+  let best = null;
+  for (const row of relayReports) {
+    if (+row.computer_id !== +computerId || row.kind !== 'update') continue;
+    if (!best || String(row.observed_at || row.received_at) > String(best.observed_at || best.received_at)) best = row;
+  }
+  return best;
+}
+function updatePipeline(c) {
+  // Pipeline del comando remoto: richiesto → ricevuto dal relay (picked_at) → esito riportato.
+  const requested = +c.update_requested_at || 0;
+  if (!requested) return null;
+  const picked = +c.update_picked_at || 0;
+  const report = updateReportFor(c.id);
+  const stamp = report ? (parseDate(report.observed_at || report.received_at)?.getTime() || 0) / 1000 : 0;
+  const when = v => relTime(new Date(v * 1000).toISOString());
+  if (report && stamp >= requested - 5) {
+    const status = report.data?.status || '';
+    const error = String(report.data?.error || '');
+    if (status === 'applied') return {cls:'machine-ok', text:'Aggiornamento applicato · v' + (report.data?.version_after || report.data?.version || '?') + ' · ' + when(stamp)};
+    if (status === 'unchanged') return {cls:'machine-ok', text:'Relay già aggiornato · ' + when(stamp)};
+    if (status === 'failed') return {cls:'machine-error', text:'Aggiornamento fallito' + (error ? ': ' + error : '') + ' · ' + when(stamp)};
+    if (status === 'received') return {cls:'machine-change', text:'Comando ricevuto dal relay · aggiornamento in corso…'};
+  }
+  if (picked) {
+    // I relay precedenti alla 0.11 non riportano l'esito: se l'heartbeat successivo
+    // alla consegna mostra già la versione più recente, l'aggiornamento è converso.
+    const hb = heartbeatFor(c.id);
+    const hbTime = hb ? (parseDate(hb.observed_at || hb.received_at)?.getTime() || 0) / 1000 : 0;
+    const hbVersion = String(hb?.data?.version || '');
+    if (hbTime >= picked - 5 && hbVersion && relayLatestVersion && !versionNewer(relayLatestVersion, hbVersion)) {
+      return {cls:'machine-ok', text:'Aggiornamento applicato · v' + hbVersion + ' · ' + when(hbTime)};
+    }
+    return {cls:'machine-change', text:'Comando ricevuto dal relay · in attesa di esito…'};
+  }
+  return {cls:'machine-change', text:'Comando in attesa di consegna al relay…'};
+}
+function relayTag(c, inUse) {
   if (c.last_seen_at) {
     const seen = new Date(String(c.last_seen_at).replace(' ', 'T') + 'Z').getTime();
     const fresh = Number.isFinite(seen) && Date.now() - seen < 86400000;
-    const version = agentVersionFor(c.id);
-    return {stale: !fresh, text: 'agent' + (version ? ' v' + version : '') + ' · ' + relTime(c.last_seen_at)};
+    const version = relayVersionFor(c.id);
+    return {stale: !fresh, text: 'relay' + (version ? ' v' + version : '') + ' · ' + relTime(c.last_seen_at)};
   }
-  if (+c.has_agent) return {stale: true, text: 'agent in attesa'};
+  if (+c.has_relay) return {stale: true, text: 'relay in attesa'};
   return {stale: !inUse, text: inUse ? 'in uso' : 'libero'};
 }
 function renderComputers(host, selected = 0) {
   const visible = computers.filter(c => !selected || +c.id === selected);
   const moorings = c => projects.flatMap(p => (p.locations || [])
     .filter(l => +l.computer_id === +c.id).map(l => ({p, l})));
-  host.innerHTML = `<div class="computer-toolbar"><span>Cartelle associate alle tue macchine</span><button type="button" class="secondary" onclick="addComputer()">Registra computer</button></div>` +
+  host.innerHTML = `<div class="computer-toolbar"><span>${visible.length} macchine · ${visible.filter(c => canLiveUpdateComputer(c.id)).length} live</span><button type="button" class="secondary" onclick="addComputer()">Registra computer</button></div>` +
     (visible.length
       ? '<div class="computers-grid">' + visible.map(c => {
           const m = moorings(c);
-          const ag = agentTag(c, m.length);
-          const updateAvailable = agentUpdateAvailable(c.id);
+          const ag = relayTag(c, m.length);
+          const updateAvailable = relayUpdateAvailable(c.id);
           const liveUpdate = canLiveUpdateComputer(c.id);
-          return `<article class="computer-card"><span class="port-tag${ag.stale ? ' stale' : ''}">${esc(ag.text)}</span>
-            <h3>${esc(c.name)}</h3>
-            ${updateAvailable ? `<span class="agent-update-badge">v${esc(agentLatestVersion)} disponibile${liveUpdate ? ' · aggiornamento diretto' : ''}</span>` : ''}
+          const ups = updatePipeline(c);
+          return `<article class="computer-card" data-machine="${c.id}"><div class="relay-name">${hubIcon('machine')}<h3>${esc(c.name)}</h3>${liveUpdate?'<strong class="machine-ok">Live</strong>':''}</div><span class="port-tag${ag.stale ? ' stale' : ''}">${esc(ag.text)}</span>
+            <p class="relay-total">${m.length} percorsi · ${m.filter(({l})=>locationGitData(l).dirty).length} con modifiche</p>
+            ${ups ? `<p class="update-state ${ups.cls}">${esc(ups.text)}</p>` : ''}
+            ${updateAvailable ? `<span class="relay-update-badge">v${esc(relayLatestVersion)} disponibile${liveUpdate ? ' · aggiornamento diretto' : ''}</span>` : ''}
             ${m.length ? '<ul class="port-ormeggi">' + m.slice(0, 4).map(({p, l}) => `<li><button type="button" class="port-link" onclick="detail(${p.id})">${esc(p.name)}</button><span class="mono">${esc(l.folder)}</span></li>`).join('') + '</ul>' + (m.length > 4 ? `<button type="button" class="text-button" onclick="showComputerProjects(${c.id})">Mostra tutti i ${m.length} progetti →</button>` : '')
                        : '<p>Nessun progetto associato.</p>'}
-            <div class="port-actions"><button type="button" class="secondary" onclick="moorToPort(${c.id})">Associa progetto</button>${updateAvailable ? `<button type="button" class="primary" onclick="updateAgent(${c.id})">${liveUpdate ? 'Aggiorna ora' : 'Copia aggiornamento'}</button>` : ''}<button type="button" class="secondary" onclick="installAgent(${c.id})">Copia installazione</button><button type="button" class="port-remove" aria-label="Rimuovi ${esc(c.name)}" onclick="removeComputer(${c.id})">×</button></div>
+            <div class="port-actions"><button type="button" class="secondary" onclick="moorToPort(${c.id})">Associa progetto</button>${updateAvailable ? `<button type="button" class="primary" onclick="updateRelay(${c.id})" title="Aggiorna relay su ${esc(c.name)}">${hubIcon('refresh')} Aggiorna</button>` : ''}<button type="button" class="secondary" onclick="installRelay(${c.id})">Copia installazione</button><button type="button" class="port-remove" aria-label="Rimuovi ${esc(c.name)}" onclick="removeComputer(${c.id})">×</button></div>
           </article>`;
         }).join('') + '</div>'
       : '<div class="empty"><svg class="empty-mark" viewBox="0 0 48 48"><rect x="6" y="14" width="36" height="20" rx="2"/><path d="M14 40h20M24 34v6"/></svg><h3>Nessun computer registrato</h3><p>Una macchina è un PC o server dove vivono i tuoi progetti. Registrala, poi associ i percorsi locali.</p><button type="button" class="primary" onclick="addComputer()">＋ Registra la prima macchina</button></div>');
 }
+function renderAiAgents(host) {
+  host.innerHTML = `<div class="ai-agents-intro"><p>Il kit per agenti AI installa su una macchina la CLI <code>hub</code>, il server MCP <code>hub-mcp</code> e la skill <code>project-hub</code>, così agenti come Devin, Claude Code, Cursor e Windsurf possono leggere progetti, task e documenti della hub — e crearne di nuovi — usando il token del computer selezionato.</p><p class="sub">Scegli la macchina, copia il comando e incollalo nel suo terminale (richiede <code>curl</code> e <code>python3</code>). Il comando è monouso: contiene un token già pronto, non condividerlo.</p></div>` +
+    (computers.length
+      ? '<div class="computers-grid">' + computers.map(c => `<article class="computer-card"><div class="relay-name">${hubIcon('machine')}<h3>${esc(c.name)}</h3></div><p class="relay-total">${+(c.paths || 0)} percorsi associati</p><div class="port-actions"><button type="button" class="primary" onclick="installKit(${c.id})" title="Installa CLI + MCP perché gli agenti AI possano usare la hub">Collega agenti AI</button></div></article>`).join('') + '</div>'
+      : '<div class="empty"><h3>Nessun computer registrato</h3><p>Registra prima una macchina dalla vista Relays, poi torna qui per collegare i suoi agenti AI.</p></div>');
+}
+/* ---------- porte: associazioni macchina → progetto → porta ---------- */
+function renderPorts(host) {
+  const groups = new Map();
+  for (const p of projects) {
+    for (const l of p.locations || []) {
+      if (!+l.port) continue;
+      const cid = +l.computer_id || 0;
+      const key = cid ? 'c' + cid : 'n' + (l.computer || '');
+      if (!groups.has(key)) groups.set(key, {
+        id: cid,
+        name: (cid && computers.find(c => +c.id === cid)?.name) || l.computer || 'Computer',
+        entries: []
+      });
+      groups.get(key).entries.push({p, l});
+    }
+  }
+  const machines = [...groups.values()].sort((a, b) => a.name.localeCompare(b.name));
+  let total = 0;
+  for (const g of machines) {
+    g.entries.sort((a, b) => (+a.l.port || 65536) - (+b.l.port || 65536) || a.p.name.localeCompare(b.p.name));
+    const seen = {};
+    for (const e of g.entries) if (+e.l.port) seen[e.l.port] = (seen[e.l.port] || 0) + 1;
+    g.entries.forEach(e => { e.dup = +e.l.port && seen[e.l.port] > 1; });
+    total += g.entries.length;
+  }
+  host.innerHTML = `<div class="ports-intro"><p class="sub">${total} porte di sviluppo associate.</p></div>` +
+    (machines.length
+      ? machines.map(g => `<section class="ports-machine">
+          <div class="ports-machine-head">${hubIcon('machine')}<h2>${esc(g.name)}</h2><span>${g.entries.length} porte</span></div>
+          <ul class="ports-list">${g.entries.map(({p, l, dup}) => `<li class="ports-row${dup ? ' dup' : ''}">
+            <span class="port-number"${dup ? ` title="Porta :${+l.port} usata più volte su questa macchina"` : ''}>:${+l.port}</span>
+            <button type="button" class="port-link" onclick="detail(${p.id})">${esc(p.name)}</button>
+            <span class="mono ports-path" title="${esc(l.folder)}">${esc(l.folder)}</span>
+          </li>`).join('')}</ul>
+        </section>`).join('')
+      : '<div class="empty"><h3>Nessuna porta associata</h3><p>Assegna una porta di sviluppo a un percorso locale per vederla qui.</p></div>');
+}
+
 async function moorToPort(cid) {
   const writable = projects.filter(p => ['owner','editor'].includes(p.member_role));
   if (!writable.length) return notice('Nessun progetto su cui hai diritto di scrittura', true);
@@ -461,12 +627,12 @@ function taskRow(t, pid) {
   return `<div class="task-row"><label class="detail-task ${+t.done ? 'is-done' : ''}"><input type="checkbox" ${+t.done ? 'checked' : ''} ${canEdit ? '' : 'disabled'} onchange="toggleTask(${t.id},${pid},this.checked)"><span>${esc(t.title)}<small class="task-priority ${esc(t.priority||'medium')}">${PRIORITY[t.priority]||'Media'}</small>${taskDue(t)}</span></label>
   ${canEdit ? `<span class="task-actions"><button type="button" aria-label="Modifica task" onclick="editTask(${t.id},${pid})">✎</button><button type="button" aria-label="Elimina task" onclick="deleteTask(${t.id},${pid})">×</button></span>` : ''}</div>`;
 }
-function agentReportFor(l, kind) {
+function relayReportFor(l, kind) {
   const norm = p => String(p || '').replace(/\/+$/, '');
-  return agentState.find(x => +x.computer_id === +l.computer_id && x.kind === (kind || 'git-status') && norm(x.path) === norm(l.folder));
+  return relayReports.find(x => +x.computer_id === +l.computer_id && x.kind === (kind || 'git-status') && norm(x.path) === norm(l.folder));
 }
 function locationGitData(l) {
-  const d = agentReportFor(l, 'git-status')?.data;
+  const d = relayReportFor(l, 'git-status')?.data;
   return d && !d.missing && !d.error ? d : {};
 }
 function repoLocationCompare(a, b) {
@@ -488,43 +654,43 @@ function repoLocationCompare(a, b) {
   if (linesA !== linesB) return linesB - linesA;
   return String(a.folder || '').localeCompare(String(b.folder || ''));
 }
-function repoCard(l, pid, canEdit) {
-  const rep = agentReportFor(l, 'git-status');
-  const d = rep && rep.data ? rep.data : null;
-  const c = computers.find(x => +x.id === +l.computer_id);
-  const hasAgent = c && +c.has_agent;
-  let meta = '';
-  if (d) {
+function repoCard(l, pid, canEdit, summary = false) {
+  const report = relayReportFor(l, 'git-status');
+  const d = report?.data;
+  const computer = computers.find(c => +c.id === +l.computer_id);
+  const seen = report?.observed_at || report?.received_at;
+  const branch = d?.branch && !d.error && !d.missing
+    ? `<span class="machine-branch">${hubIcon('branch')}${esc(d.branch)}</span>` : '';
+  let status, commit = '';
+  if (!d || d.missing || d.error) {
+    const message = d?.missing ? 'Repository non trovato' : d?.error ? 'Errore Git'
+      : +computer?.has_relay ? 'In attesa di dati' : 'Nessun dato Git';
+    status = `<span class="${d ? 'machine-error' : ''}" title="${esc(d?.error || '')}">${message}</span>`;
+  } else {
     const ahead = +(d.unpushed ?? d.ahead) || 0, behind = +d.behind || 0;
-    const staged = +d.staged || 0, unstaged = +d.unstaged || 0, untracked = +d.untracked || 0;
-    const has_diff_stats = d.additions !== undefined || d.deletions !== undefined;
-    const additions = +d.additions || 0, deletions = +d.deletions || 0;
-    const diffDetails = [];
-    if (staged) diffDetails.push(staged + ' in staging');
-    if (unstaged) diffDetails.push(unstaged + ' modificati');
-    if (untracked) diffDetails.push(untracked + ' nuovi');
-    const diffTitle = [diffDetails.join(' · '), additions + ' righe aggiunte', deletions + ' righe eliminate'].filter(Boolean).join(' · ');
-    meta = '<div class="repo-meta">' +
-      (d.branch ? `<span class="git-badge branch">${esc(d.branch)}</span>` : '') +
-      (ahead + behind > 0
-        ? `<span class="git-badge sync" title="${ahead} commit non pushati · ${behind} commit indietro rispetto a ${esc(d.upstream || 'remote')}">↑${ahead} ↓${behind}</span>`
-        : (d.upstream ? '<span class="git-badge ok">allineato</span>' : '')) +
-      (d.dirty && has_diff_stats ? `<span class="repo-diff" title="${esc(diffTitle)}"><b class="add">+${additions}</b><b class="del">-${deletions}</b></span>` : '') +
-      `<span class="git-badge ${staged ? 'warn' : 'muted'}" title="File in staging">staging ${staged}</span>` +
-      (!has_diff_stats ? ((unstaged ? `<span class="git-badge warn">modifiche ${unstaged}</span>` : '') +
-        (untracked ? `<span class="git-badge warn">nuovi ${untracked}</span>` : '')) : '') +
-      (!d.dirty ? '<span class="git-badge ok">pulito</span>'
-        : (!staged && !unstaged && !untracked ? '<span class="git-badge warn">sporco</span>' : '')) +
-      '</div><div class="repo-foot">' +
-      (d.last_commit ? `<span class="git-commit" title="${esc(d.last_commit)}">${d.last_hash ? '<code>' + esc(d.last_hash) + '</code> ' : ''}${esc(d.last_commit)}${d.commit_date ? ' · ' + esc(fmtDate(d.commit_date)) : ''}</span>` : '') +
-      `<small class="repo-seen">visto ${esc(relTime(rep.received_at || rep.observed_at))}</small>` +
-      '</div>';
-  } else if (hasAgent) {
-    meta = '<div class="repo-meta"><small class="agent-line muted">agent installato: nessun report per questo percorso</small></div>';
+    const sync = [ahead && `↑ ${ahead} da inviare`, behind && `↓ ${behind} da ricevere`].filter(Boolean);
+    const files = [[d.staged,'in staging'],[d.unstaged,'modificati'],[d.untracked,'nuovi']]
+      .filter(([count]) => +count > 0).map(([count,label]) => `${+count} ${label}`).join(' · ');
+    const changed = files || d.dirty || +d.additions || +d.deletions;
+    status = sync.length ? `<span class="machine-change">${sync.join(' · ')}</span>`
+      : d.upstream ? '<span class="machine-ok">Allineato</span>' : '<span>Senza upstream</span>';
+    if (changed) {
+      status += `<span class="machine-change" title="${esc(files)}">${summary ? 'Modifiche locali' : files || 'Modifiche locali'}</span>`;
+      if (+d.additions || +d.deletions) status += `<span class="machine-lines" title="Righe aggiunte e rimosse"><b class="machine-ok">+${+d.additions || 0}</b> <b class="machine-error">−${+d.deletions || 0}</b></span>`;
+    } else if (d.dirty === false) status += '<span>Pulito</span>';
+    if (d.last_commit || d.last_hash) commit = `<div class="machine-commit"><code>${esc(d.last_hash)}</code> ${esc(d.last_commit)}${d.commit_date ? ' · ' + esc(fmtDate(d.commit_date)) : ''}</div>`;
   }
-  return `<div class="repo-card"><div class="repo-card-top"><div class="repo-card-id"><b>${esc(l.computer || 'Porto')}</b>${meta}</div>` +
-    (canEdit ? `<span class="repo-card-actions"><button type="button" aria-label="Modifica percorso" onclick="editLocation(${l.id},${pid})">✎</button><button type="button" aria-label="Rimuovi percorso" onclick="removeLocation(${l.id},${pid})">×</button></span>` : '') +
-    `</div><div class="mono repo-path">${esc(l.folder)}</div></div>`;
+  const actions = canEdit ? `<span class="repo-card-actions">
+    <button type="button" aria-label="Modifica percorso" title="Modifica percorso" onclick="editLocation(${l.id},${pid})">${hubIcon('edit')}</button>
+    <button type="button" aria-label="Rimuovi percorso" title="Rimuovi percorso" onclick="removeLocation(${l.id},${pid})">×</button></span>` : '';
+  const port = +l.port ? `<span class="machine-port" title="Porta di sviluppo">:${+l.port}</span>` : '';
+  return `<div class="machine-repo" title="${esc(l.folder)}">
+    <div class="machine-heading">${hubIcon('machine')}<strong>${esc(l.computer || computer?.name || 'Computer')}</strong>${branch}${port}${actions}</div>
+    ${summary ? '' : `<div class="machine-path mono">${esc(l.folder)}</div>`}
+    <div class="machine-status">${status}</div>
+    ${summary ? '' : commit}
+    ${seen ? `<small>Visto ${esc(relTime(seen))}</small>` : ''}
+  </div>`;
 }
 function detail(id) {
   $('#listPage').classList.remove('open');
@@ -532,7 +698,7 @@ function detail(id) {
   const p = projects.find(x => x.id === id);
   if (!p) return;
   const tasks = p.tasks || [], locations = (p.locations || []).slice().sort(repoLocationCompare);
-  const gitStates = locations.map(l => agentReportFor(l, 'git-status')).filter(r => r && r.data);
+  const gitStates = locations.map(l => relayReportFor(l, 'git-status')).filter(r => r && r.data);
   const diverged = !!repoDivergence(p);
   const canEdit = ['owner','editor'].includes(p.member_role);
   const reveal = (label, inner) => canEdit
@@ -540,15 +706,15 @@ function detail(id) {
     : '';
   $('#detail').innerHTML = `
     <div class="detail-head"><div><h1>${esc(p.name)}</h1></div>${canEdit ? `<div class="detail-actions">${p.member_role === 'owner' ? `<button type="button" class="secondary" onclick="shareProject(${p.id})">Condividi</button>` : ''}<button type="button" class="secondary" onclick="editProject(${p.id})">Modifica progetto</button>${p.member_role === 'owner' ? `<button type="button" class="danger" onclick="deleteProject(${p.id})">Elimina</button>` : ''}</div>` : ''}</div>
-    <div class="detail-route">${stampFor(p)}<span class="detail-role">${({owner:'Proprietario',editor:'Editor',viewer:'Visualizzatore'})[p.member_role] || ''}</span></div>
+    <div class="detail-route">${stampFor(p)}${activityLine(p)}<span class="detail-role">${({owner:'Proprietario',editor:'Editor',viewer:'Visualizzatore'})[p.member_role] || ''}</span></div>
     ${p.description ? `<p class="detail-desc">${esc(p.description)}</p>` : ''}
     <div class="project-layout"><div class="project-repos"><div class="detail-section repo-section"><h3>${hubIcon('git')} Percorsi e repository${diverged ? ` <span class="git-badge warn" title="${esc(gitStates.map(r => `${r.data.branch || '?'} · ${r.data.last_hash || r.data.last_commit || '?'}`).join('  |  '))}">divergenti</span>` : ''}</h3>
       ${locations.map(l => repoCard(l, p.id, canEdit)).join('') || '<p class="sub">Nessun percorso locale associato.</p>'}
-      ${reveal('＋ Associa un percorso', `<select id="locationComputer" aria-label="Macchina">${computers.map(c => `<option value="${c.id}">${esc(c.name)}</option>`).join('')}</select><input id="newFolder" placeholder="/percorso/della/repo"><button type="button" aria-label="Aggiungi percorso" onclick="addLocation(${p.id})">＋</button>`)}
+      ${reveal('＋ Associa un percorso', `<select id="locationComputer" aria-label="Macchina">${computers.map(c => `<option value="${c.id}">${esc(c.name)}</option>`).join('')}</select><input id="newFolder" placeholder="/percorso/della/repo"><input id="newPort" placeholder="Porta" inputmode="numeric" style="width:90px"><button type="button" aria-label="Aggiungi percorso" onclick="addLocation(${p.id})">＋</button>`)}
       ${canEdit && !computers.length ? `<button type="button" class="text-button" onclick="addComputer()">Registra prima una macchina →</button>` : ''}
-      ${p.repo_url || locations.length ? `<div class="detail-repo">${p.repo_url ? `<a class="link" target="_blank" rel="noopener" href="${esc(safeUrl(p.repo_url))}">${esc(p.repo_url)}</a>` : ''}
-        <p class="sub">Ultimo commit: <b>${esc(p.last_commit) || 'non indicato'}</b>${p.commit_date ? ' · ' + esc(fmtDate(p.commit_date)) : ''}${p.default_branch ? ' · <span class="mono">' + esc(p.default_branch) + '</span>' : ''}</p>
-        ${canEdit ? `<button type="button" class="secondary" onclick="syncGit(${p.id})">Aggiorna da repository</button> <button type="button" class="secondary" onclick="showTree(${p.id})">Git tree</button>` : ''}</div>` : ''}</div></div>
+      ${p.repo_url || locations.length ? `<div class="detail-repo"><strong>${p.repo_url ? "Repository remoto" : "Cronologia Git"}</strong>${p.repo_url ? `<a class="link" target="_blank" rel="noopener" href="${esc(safeUrl(p.repo_url))}">${esc(p.repo_url)}</a>` : ''}
+        <p class="sub">Ultimo commit registrato: <b>${esc(p.last_commit) || 'non indicato'}</b>${p.commit_date ? ' · ' + esc(fmtDate(p.commit_date)) : ''}${p.default_branch ? ' · <span class="mono">' + esc(p.default_branch) + '</span>' : ''}</p>
+        ${canEdit ? `<button type="button" class="secondary" onclick="syncGit(${p.id})">Aggiorna da repository</button>` : ''}<button type="button" class="secondary" onclick="showTree(${p.id})">Git tree</button></div>` : ''}</div></div>
     <div class="project-side"><div class="detail-section detail-tasks"><h3>Task · ${tasks.filter(t => !+t.done).length} da completare</h3>
       ${canEdit ? `<div class="add-line quick-task"><input id="newTask" placeholder="Scrivi un nuovo task…" aria-label="Nuovo task"><select id="newTaskPriority" aria-label="Priorità"><option value="medium">Media</option><option value="high">Alta</option><option value="low">Bassa</option></select><input id="newTaskDue" type="date" aria-label="Scadenza"><button type="button" onclick="addTask(${p.id})">Aggiungi</button></div>` : ''}
       ${[...tasks].sort((a,b) => +a.done - +b.done || (a.due_date || '9999').localeCompare(b.due_date || '9999')).map(t => taskRow(t, p.id)).join('') || '<p class="sub">Nessun task. Aggiungine uno per iniziare.</p>'}</div>
@@ -648,75 +814,102 @@ async function addComputer() {
   try { await api('computer', {name: typeof v === 'string' ? v : v.name}); await load(); notice('Computer registrato'); }
   catch(e) { notice(e.message, true); }
 }
-async function updateAgent(cid) {
+async function updateRelay(cid) {
   const c = computers.find(x => +x.id === +cid);
   if (!c) return;
+  if (relayLatestVersion && relayVersionFor(cid) && !relayUpdateAvailable(cid)) {
+    return notice('Relay già aggiornato · v' + relayVersionFor(cid));
+  }
   if (!canLiveUpdateComputer(cid)) {
-    await copyAgentUpdate(cid);
+    if (relayGrants.some(g=>g.id===+cid)) await pollLocalRelay();
+  }
+  if (!canLiveUpdateComputer(cid)) {
+    if (!relayVersionFor(cid) || versionNewer('0.6.0',relayVersionFor(cid))) {
+      return notice('Per questa versione apri Project Hub sulla macchina e attiva il relay live.',true);
+    }
+    try {
+      const result = await api('agent-update',{computer_id:+cid});
+      if (!result.queued) throw new Error('Aggiornamento remoto non supportato dal server.');
+      notice('Aggiornamento richiesto: ' + c.name + ' lo riceverà al prossimo contatto');
+      // La card mostra la pipeline (consegna → ricezione → esito): aggiorna i dati.
+      for (const delay of [6000, 15000, 30000, 60000]) setTimeout(() => load().catch(() => {}), delay);
+    } catch (e) { notice(e.message,true); }
     return;
   }
-  if (agentUpdateBusy) return;
-  agentUpdateBusy = true;
+  if (relayUpdateBusy) return;
+
+  relayUpdateBusy = true;
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 25000);
   try {
-    notice('Aggiornamento agent avviato su ' + c.name + '…');
+    notice('Aggiornamento relay avviato su ' + c.name + '…');
     const response = await fetch(relayEndpoint + '/update', {
       method: 'POST', mode: 'cors', cache: 'no-store', signal: controller.signal,
-      headers: {'X-Project-Hub-Relay-Token': relayUpdateToken},
+      redirect:'error', credentials:'omit',
+      headers: {'X-Project-Hub-Relay-Token': relayUpdateToken,
+        'X-Project-Hub-Proof': await relayProof(activeRelayGrant,'POST','/update')},
       targetAddressSpace: 'loopback'
     });
     const result = await response.json().catch(() => ({}));
     if (!response.ok || result.error) throw new Error(result.error || 'aggiornamento non riuscito');
+    if (!result.update?.changed) return notice('Relay già aggiornato su ' + c.name);
     relayOnline = false;
     render();
-    notice(result.update?.changed
-      ? 'Agent aggiornato: riavvio in corso su ' + c.name
-      : 'Agent già aggiornato: riavvio in corso su ' + c.name);
+    notice('Relay aggiornato, riavvio in corso su ' + c.name);
     clearTimeout(relayTimer);
     relayTimer = setTimeout(pollLocalRelay, 2500);
     setTimeout(() => load().catch(() => {}), 7000);
   } catch(e) {
-    notice(e.message || 'Aggiornamento agent non riuscito', true);
+    notice(e.message || 'Aggiornamento relay non riuscito', true);
   } finally {
     clearTimeout(timeout);
-    agentUpdateBusy = false;
+    relayUpdateBusy = false;
   }
 }
 function shellQuote(value) {
   return "'" + String(value).replace(/'/g, "'\\''") + "'";
 }
-function agentInstallCommand(c, token = '') {
+function relayInstallCommand(c, token = '') {
   const roots = [...new Set(projects.flatMap(p => (p.locations || [])
     .filter(l => +l.computer_id === +c.id).map(l => l.folder)))];
-  const hub = location.origin + location.pathname;
+  const hub = document.body.dataset.authority ? document.body.dataset.authority + '/' : location.origin + location.pathname;
   return 'curl -fsSL ' + shellQuote(hub + '?api=agent-install') + ' | HUB_URL=' + shellQuote(hub) +
+    (document.body.dataset.authority && ['localhost','127.0.0.1'].includes(location.hostname)
+      ? ' HUB_RELAY_ORIGINS=' + shellQuote(['localhost','127.0.0.1'].map(host=>location.origin.replace(location.hostname,host)).join(',')) : '') +
     (token ? ' HUB_TOKEN=' + shellQuote(token) : '') +
     ' HUB_COMPUTER_ID=' + shellQuote(c.id) +
     (roots.length ? ' HUB_ROOTS=' + shellQuote(roots.join(',')) : '') + ' sh';
 }
-async function copyAgentCommand(c, cmd, action) {
+async function copyRelayCommand(c, cmd, action) {
   try {
     await navigator.clipboard.writeText(cmd);
     notice('Comando di ' + action + ' copiato — incollalo nel terminale di ' + c.name);
   } catch(e) {
-    await uiPrompt({title:(action === 'aggiornamento' ? 'Aggiorna' : 'Installa') + ' agent · ' + c.name,
+    await uiPrompt({title:(action === 'aggiornamento' ? 'Aggiorna' : 'Installa') + ' relay · ' + c.name,
       message:'Sul computer ' + c.name + ' esegui questo comando una tantum (richiede curl e python3):',
       fields:[{name:'cmd', label:'Comando', value:cmd, readonly:true}],
       confirm:'Ho copiato'});
   }
 }
-async function copyAgentUpdate(cid) {
-  const c = computers.find(x => +x.id === +cid);
-  if (!c) return;
-  await copyAgentCommand(c, agentInstallCommand(c), 'aggiornamento');
-}
-async function installAgent(cid) {
+async function installRelay(cid) {
   const c = computers.find(x => +x.id === +cid);
   if (!c) return;
   try {
     const t = await api('agent-token-create', {computer_id: c.id});
-    await copyAgentCommand(c, agentInstallCommand(c, t.token), 'installazione');
+    await copyRelayCommand(c, relayInstallCommand(c, t.token), 'installazione');
+  } catch(e) { notice(e.message, true); }
+}
+function kitInstallCommand(c, token = '') {
+  const hub = document.body.dataset.authority ? document.body.dataset.authority + '/' : location.origin + location.pathname;
+  return 'curl -fsSL ' + shellQuote(hub + '?api=relay-kit') + ' | HUB_URL=' + shellQuote(hub) +
+    (token ? ' HUB_TOKEN=' + shellQuote(token) : '') + ' sh';
+}
+async function installKit(cid) {
+  const c = computers.find(x => +x.id === +cid);
+  if (!c) return;
+  try {
+    const t = await api('agent-token-create', {computer_id: c.id});
+    await copyRelayCommand(c, kitInstallCommand(c, t.token), 'installazione agenti');
   } catch(e) { notice(e.message, true); }
 }
 async function removeComputer(id) {
@@ -725,17 +918,19 @@ async function removeComputer(id) {
 }
 async function addLocation(pid) {
   const folder = $('#newFolder').value.trim(), computer_id = +$('#locationComputer').value;
+  const port = ($('#newPort')?.value || '').trim();
   if (!folder || !computer_id) return;
-  try { await api('location', {project_id: pid, computer_id, folder}); await load(); detail(pid); }
+  try { await api('location', {project_id: pid, computer_id, folder, port}); await load(); detail(pid); }
   catch(e) { notice(e.message, true); }
 }
 async function editLocation(id, pid) {
-  const folder = (projects.find(p => p.id === pid)?.locations || []).find(l => l.id === id)?.folder || '';
-  const v = await uiPrompt({title:'Modifica percorso', message:'Aggiorna il percorso locale associato a questo progetto.', fields:[{name:'folder', label:'Percorso cartella', value: folder, required:true}]});
+  const loc = (projects.find(p => p.id === pid)?.locations || []).find(l => l.id === id) || {};
+  const v = await uiPrompt({title:'Modifica percorso', message:'Aggiorna il percorso locale associato a questo progetto.', fields:[{name:'folder', label:'Percorso cartella', value: loc.folder || '', required:true},{name:'port', label:'Porta di sviluppo', value: loc.port ? String(loc.port) : '', type:'number', placeholder:'es. 3000'}]});
   if (v === null || v === undefined) return;
   const input = typeof v === 'string' ? v : v.folder;
   if (!input.trim()) return;
-  try { await api('update-location', {id, project_id: pid, folder: input.trim()}); await load(); detail(pid); notice('Percorso aggiornato'); }
+  const port = (typeof v === 'object' && v.port || '').trim();
+  try { await api('update-location', {id, project_id: pid, folder: input.trim(), port}); await load(); detail(pid); notice('Percorso aggiornato'); }
   catch(e) { notice(e.message, true); }
 }
 async function removeLocation(id, pid) {
@@ -745,33 +940,17 @@ async function removeLocation(id, pid) {
 async function syncGit(id) {
   const p = projects.find(x => x.id === id);
   const locations = p.locations || [];
-  const loc = locations.find(l => agentReportFor(l, 'git-status')) || locations[0];
+  const loc = locations.find(l => relayReportFor(l, 'git-status')) || locations[0];
   if (!loc) return notice('Nessun percorso Git: aggiungi una cartella locale nel dettaglio', true);
-  const rep = agentReportFor(loc, 'git-status');
+  const rep = relayReportFor(loc, 'git-status');
   try {
     // percorsi su macchine remote: usa il report dell'agent, non git locale
     const x = rep && rep.data
       ? { last_commit: rep.data.last_commit || '', commit_date: rep.data.commit_date ? String(rep.data.commit_date).slice(0, 10) : '', branch: rep.data.branch || '' }
       : await api('git-info', { path: loc.folder });
     await api('save', {...p, last_commit: x.last_commit, commit_date: x.commit_date ? x.commit_date.slice(0,10) : ''});
-    await load(); notice(rep ? 'Dati Git aggiornati dal report agente' : 'Dati Git aggiornati');
+    await load(); notice(rep ? 'Dati Git aggiornati dal report del relay' : 'Dati Git aggiornati');
     if ($('#detailModal').classList.contains('open')) detail(id);
-  } catch(e) { notice(e.message, true); }
-}
-function gitTreeHtml(commits, note) {
-  return `<div class="detail-section git-tree"><h3>Git tree e branch${note ? ' <small>' + esc(note) + '</small>' : ''}</h3>${commits.map(c => { const [hash,date,author,refs,subject] = c.split('|'); return `<div><code>${esc(hash)}</code><span>${esc(subject)} <small>${esc(refs||'')}</small></span><small>${esc(date)} · ${esc(author)}</small></div>`; }).join('') || '<p class="sub">Nessun commit.</p>'}</div>`;
-}
-async function showTree(id) {
-  const p = projects.find(x => x.id === id);
-  const locations = p.locations || [];
-  const loc = locations.find(l => agentReportFor(l, 'git-log')) || locations[0];
-  if (!loc) return notice('Nessun percorso Git: aggiungi una cartella locale nel dettaglio', true);
-  try {
-    const rep = agentReportFor(loc, 'git-log');
-    const commits = rep && rep.data && rep.data.commits
-      ? rep.data.commits
-      : (await api('git-tree', { path: loc.folder })).commits;
-    $('#detail').insertAdjacentHTML('beforeend', gitTreeHtml(commits, rep ? 'dati agente · visto ' + relTime(rep.received_at || rep.observed_at) : ''));
   } catch(e) { notice(e.message, true); }
 }
 function editProject(id) {
@@ -915,8 +1094,9 @@ const uiPrompt = o => uiDialog(o);
 const uiConfirm = o => uiDialog({...o, confirmation: true});
 
 /* ---------- navigazione ---------- */
-function showListPage(title, content) {
+function showListPage(title, content, computer = "") {
   const page = $('#listPage');
+  page.dataset.computer = computer;
   page.innerHTML = `<button type="button" class="back-button" onclick="closeListPage()">← Torna alla vista precedente</button><h1></h1><div class="list-page-content"></div>`;
   page.querySelector('h1').textContent = title;
   page.querySelector('.list-page-content').innerHTML = content;
@@ -930,7 +1110,7 @@ function showComputerProjects(id) {
   if (!c) return;
   const entries = projects.flatMap(p => (p.locations || []).filter(l => +l.computer_id === +id).map(l => ({p, l})));
   const rows = entries.map(({p, l}) => `<li><button type="button" class="port-link" onclick="detail(${p.id})">${esc(p.name)}</button><span class="mono">${esc(l.folder)}</span></li>`).join('');
-  showListPage('Progetti su ' + c.name, `<ul class="port-ormeggi list-page-projects">${rows}</ul>`);
+  showListPage('Progetti su ' + c.name, `<ul class="port-ormeggi list-page-projects">${rows}</ul>`, id);
 }
 function activateView(view) {
   $('#listPage').classList.remove('open');
@@ -1000,7 +1180,8 @@ $('#authSwitch').onclick = () => {
 };
 
 /* account */
-function openAccount() {
+function openAccount(page = 0) {
+  personalPage(Number.isInteger(page) ? page : 0);
   $('#detailModal').classList.remove('open');
   $('#adminButton').hidden = !+currentUser.is_admin;
   $('#accountIdentity').textContent = initials(currentUser.name);
@@ -1008,12 +1189,12 @@ function openAccount() {
   $('#accountEmail').value = currentUser.email;
   $('#passwordForm').reset();
   $('#accountPage').classList.add('open');
-  $('#pageTitle').textContent = 'Account';
+  $('#pageTitle').textContent = 'Personale';
   window.scrollTo(0, 0);
 }
 $('#profileMore').onclick = openAccount;
 $('#headerAvatar').onclick = openAccount;
-$('#accountBack').onclick = () => activateView('overview');
+$('#accountBack').onclick = () => activateView(currentView);
 $('#accountForm').onsubmit = async e => { e.preventDefault(); try { const x = await api('account-name', {name:$('#accountName').value}); currentUser = x.user; showApp(); notice('Nome aggiornato'); } catch(err) { notice(err.message, true); } };
 $('#passwordForm').onsubmit = async e => { e.preventDefault(); if ($('#newPassword').value !== $('#confirmPassword').value) return notice('Le nuove password non coincidono.', true); try { await api('account-password', {current_password:$('#currentPassword').value, new_password:$('#newPassword').value}); e.target.reset(); notice('Password aggiornata'); } catch(err) { notice(err.message, true); } };
 $('#logoutBtn').onclick = async () => { await api('logout', {}); location.reload(); };
@@ -1021,6 +1202,7 @@ $('#themeToggle').onclick = () => {
   document.body.classList.toggle('light');
   const light = document.body.classList.contains('light');
   $('#themeToggle').textContent = light ? 'Tema scuro' : 'Tema chiaro';
+  $('#themeToggle').title = $('#themeToggle').textContent;
   localStorage.theme = light ? 'light' : 'dark';
 };
 if (localStorage.theme !== 'dark') { document.body.classList.add('light'); $('#themeToggle').textContent = 'Tema scuro'; }
@@ -1065,7 +1247,7 @@ document.body.append(mobileNav);
 mobileNav.querySelector('button[data-view="overview"]').classList.add('active');
 
 /* OIDC opzionale */
-api('oidc-config').then(x => {
+if (!document.body.dataset.authority) api('oidc-config').then(x => {
   if (x.enabled) {
     const b = document.createElement('a');
     b.href = '?oidc=1'; b.className = 'auth-switch'; b.textContent = 'Accedi con Authentik';

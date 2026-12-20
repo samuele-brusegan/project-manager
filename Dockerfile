@@ -16,7 +16,7 @@ RUN php -m | grep -qx 'curl' \
 
 WORKDIR /var/www/html
 
-COPY index.php ./
+COPY index.php authority.php ./
 COPY assets ./assets
 COPY agent ./agent
 COPY docker-entrypoint.sh /usr/local/bin/project-hub-entrypoint

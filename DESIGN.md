@@ -51,7 +51,7 @@ Contrast floor: body text ≥4.5:1, placeholders ≥4.5:1, secondary text never 
 
 ## States
 
-- **Agent freshness** is a first-class stamp: `visto ora`, `visto 2h fa`, `giacenza 9 g`, `segnale perso`. Never hidden.
+- **Relay freshness** is a first-class stamp: `visto ora`, `visto 2h fa`, `giacenza 9 g`, `segnale perso`. Never hidden.
 - Empty states speak manifest language ("stiva vuota — imbarca il primo progetto").
 - Loading = skeleton ruled rows, not spinners alone.
 - Errors name the problem and the recovery.
