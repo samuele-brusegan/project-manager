@@ -89,6 +89,24 @@ TOOLS = [
         "inputSchema": {"type": "object", "properties": {}},
     },
     {
+        "name": "hub_create_project",
+        "description": "Crea un progetto (il token diventa proprietario). Opzionale: description, status, provider, repo_url e una location (computer_id + folder, port).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string"},
+                "description": {"type": "string"},
+                "status": {"type": "string"},
+                "provider": {"type": "string"},
+                "repo_url": {"type": "string"},
+                "computer_id": {"type": "integer"},
+                "folder": {"type": "string"},
+                "port": {"type": "integer"},
+            },
+            "required": ["name"],
+        },
+    },
+    {
         "name": "hub_tasks",
         "description": "Task dei progetti. Filtra per project (id o nome) e include_done per vedere anche quelli completati.",
         "inputSchema": {
@@ -203,6 +221,17 @@ def call_tool(name: str, args: dict) -> dict:
             return _text(hubclient.api("relay-whoami"))
         if name == "hub_projects":
             return _text(_projects())
+        if name == "hub_create_project":
+            args = args or {}
+            payload = {"name": args["name"]}
+            for key in ("description", "status", "provider", "repo_url", "folder"):
+                if args.get(key):
+                    payload[key] = args[key]
+            if args.get("computer_id") is not None:
+                payload["computer_id"] = int(args["computer_id"])
+            if args.get("port") is not None:
+                payload["port"] = int(args["port"])
+            return _text(hubclient.api("relay-project-create", payload, method="POST"))
         if name == "hub_tasks":
             return _text(_tasks(args or {}))
         if name == "hub_relay_state":

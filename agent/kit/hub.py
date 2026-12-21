@@ -11,6 +11,9 @@ Stdlib only. JSON on stdout for easy agent consumption.
   hub task add --project ID|NAME --title "..." [--priority low|medium|high] [--due YYYY-MM-DD]
   hub task update --project ID|NAME --id ID [--title ...] [--done] [--priority ...] [--due ...]
   hub task delete --project ID|NAME --id ID
+  hub project add --name "..." [--description "..."] [--status active|paused|done]
+                  [--provider GitHub|Gitea|Altro] [--repo-url URL]
+                  [--computer-id N --folder PATH [--port N]]
   hub docs --project ID|NAME
   hub doc --id ID
   hub doc-new --project ID|NAME --title "..."
@@ -115,6 +118,25 @@ def cmd_task_delete(args) -> None:
     out(hubclient.api("relay-task-delete", {"project_id": project["id"], "id": args.id}, method="POST"))
 
 
+def cmd_project_add(args) -> None:
+    payload = {"name": args.name}
+    for key, value in [
+        ("description", args.description),
+        ("status", args.status),
+        ("provider", args.provider),
+        ("repo_url", args.repo_url),
+    ]:
+        if value:
+            payload[key] = value
+    if args.folder:
+        payload["folder"] = args.folder
+        if args.computer_id is not None:
+            payload["computer_id"] = args.computer_id
+        if args.port is not None:
+            payload["port"] = args.port
+    out(hubclient.api("relay-project-create", payload, method="POST"))
+
+
 def cmd_docs(args) -> None:
     project = hubclient.find_project(projects(), args.project)
     out(hubclient.api("relay-documents", {"project_id": project["id"]}))
@@ -190,6 +212,20 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--project", required=True)
     p.add_argument("--id", type=int, required=True)
     p.set_defaults(func=cmd_task_delete)
+
+    p = sub.add_parser("project", help="gestione progetti")
+    project_sub = p.add_subparsers(dest="project_command", required=True)
+
+    p = project_sub.add_parser("add", help="crea un progetto")
+    p.add_argument("--name", required=True)
+    p.add_argument("--description")
+    p.add_argument("--status")
+    p.add_argument("--provider")
+    p.add_argument("--repo-url")
+    p.add_argument("--computer-id", type=int)
+    p.add_argument("--folder")
+    p.add_argument("--port", type=int)
+    p.set_defaults(func=cmd_project_add)
 
     p = sub.add_parser("docs", help="documenti di un progetto")
     p.add_argument("--project", required=True)

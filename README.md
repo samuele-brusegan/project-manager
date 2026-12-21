@@ -80,7 +80,7 @@ Le credenziali vengono riusate dalla config del relay se presente, altrimenti se
 
 ### API bearer `relay-*`
 
-Oltre a `relay-report`, il token bearer autorizza un sottoinsieme di lettura/scrittura per client programmatici (MCP, CLI, script): `relay-whoami`, `relay-projects`, `relay-state`, `relay-computers`, `relay-task`, `relay-task-delete`, `relay-documents`, `relay-document`, `relay-document-create`, `relay-document-save`, `relay-document-rename`, `relay-document-tag`, `relay-document-restore`, `relay-document-delete`. Le scritture richiedono ruolo editor/owner sul progetto, esattamente come l'interfaccia. Le azioni `agent-*` storiche restano accettate come alias.
+Oltre a `relay-report`, il token bearer autorizza un sottoinsieme di lettura/scrittura per client programmatici (MCP, CLI, script): `relay-whoami`, `relay-projects`, `relay-project-create`, `relay-state`, `relay-computers`, `relay-task`, `relay-task-delete`, `relay-documents`, `relay-document`, `relay-document-create`, `relay-document-save`, `relay-document-rename`, `relay-document-tag`, `relay-document-restore`, `relay-document-delete`. `relay-project-create` (POST) crea un progetto — il token diventa proprietario — con `name`, `description`, `status`, `provider`, `repo_url` e, opzionalmente, una location (`computer_id`, `folder`, `port`). Le altre scritture richiedono ruolo editor/owner sul progetto, esattamente come l'interfaccia. Le azioni `agent-*` storiche restano accettate come alias.
 
 ## Funzioni
 - autenticazione multi-utente con password cifrate e sessioni;
