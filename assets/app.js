@@ -709,6 +709,12 @@ function detail(id) {
     <div class="detail-head"><div><h1>${esc(p.name)}</h1></div>${canEdit ? `<div class="detail-actions">${p.member_role === 'owner' ? `<button type="button" class="secondary" onclick="shareProject(${p.id})">Condividi</button>` : ''}<button type="button" class="secondary" onclick="editProject(${p.id})">Modifica progetto</button>${p.member_role === 'owner' ? `<button type="button" class="danger" onclick="deleteProject(${p.id})">Elimina</button>` : ''}</div>` : ''}</div>
     <div class="detail-route">${stampFor(p)}${activityLine(p)}<span class="detail-role">${({owner:'Proprietario',editor:'Editor',viewer:'Visualizzatore'})[p.member_role] || ''}</span></div>
     ${p.description ? `<p class="detail-desc">${esc(p.description)}</p>` : ''}
+    <nav class="project-jumps" aria-label="Sezioni del progetto">
+      <button type="button" data-target=".detail-tasks"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2" width="12" height="12" rx="2"/><path d="m5 8 2 2 4-4"/></svg>Task (${tasks.filter(t => !+t.done).length})</button>
+      <button type="button" data-target=".detail-links"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m6 7 4-4a2.8 2.8 0 0 1 4 4l-3 3M10 9l-4 4a2.8 2.8 0 0 1-4-4l3-3"/></svg>Link</button>
+      <button type="button" data-target="#docList">${hubIcon('folder')}Documenti</button>
+      <button type="button" data-target="#projectMembers">${hubIcon('people')}Persone</button>
+    </nav>
     <div class="project-layout"><div class="project-repos"><div class="detail-section repo-section"><h3>${hubIcon('git')} Percorsi e repository${diverged ? ` <span class="git-badge warn" title="${esc(gitStates.map(r => `${r.data.branch || '?'} · ${r.data.last_hash || r.data.last_commit || '?'}`).join('  |  '))}">divergenti</span>` : ''}</h3>
       ${locations.map(l => repoCard(l, p.id, canEdit)).join('') || '<p class="sub">Nessun percorso locale associato.</p>'}
       ${reveal('＋ Associa un percorso', `<select id="locationComputer" aria-label="Macchina">${computers.map(c => `<option value="${c.id}">${esc(c.name)}</option>`).join('')}</select><input id="newFolder" placeholder="/percorso/della/repo"><input id="newPort" placeholder="Porta" inputmode="numeric" style="width:90px"><button type="button" aria-label="Aggiungi percorso" onclick="addLocation(${p.id})">＋</button>`)}
@@ -719,7 +725,7 @@ function detail(id) {
     <div class="project-side"><div class="detail-section detail-tasks"><h3>Task · ${tasks.filter(t => !+t.done).length} da completare</h3>
       ${canEdit ? `<div class="add-line quick-task"><input id="newTask" placeholder="Scrivi un nuovo task…" aria-label="Nuovo task"><select id="newTaskPriority" aria-label="Priorità"><option value="medium">Media</option><option value="high">Alta</option><option value="low">Bassa</option></select><input id="newTaskDue" type="date" aria-label="Scadenza"><button type="button" onclick="addTask(${p.id})">Aggiungi</button></div>` : ''}
       ${[...tasks].sort((a,b) => +a.done - +b.done || (a.due_date || '9999').localeCompare(b.due_date || '9999')).map(t => taskRow(t, p.id)).join('') || '<p class="sub">Nessun task. Aggiungine uno per iniziare.</p>'}</div>
-    <div class="detail-section"><h3>Collegamenti</h3>
+    <div class="detail-section detail-links"><h3>Collegamenti</h3>
       ${projectLinkRows(p) || '<p class="sub">Nessun collegamento registrato.</p>'}
       ${reveal('＋ Aggiungi collegamento', `<input id="newLinkLabel" placeholder="Nome (es. Documentazione)"><input id="newLinkUrl" type="url" placeholder="https://..."><button type="button" aria-label="Aggiungi link" onclick="addProjectLink(${p.id})">＋</button>`)}</div>
     <div class="detail-section"><h3>Documentazione</h3><div id="docList"><p class="sub">Caricamento…</p></div>
@@ -727,6 +733,14 @@ function detail(id) {
       ${canEdit ? `<button type="button" class="doc-add" onclick="newProjectDoc(${p.id})">${hubIcon('plus')} Nuovo documento</button>` : ''}</div>
     <section class="detail-section"><h3>${hubIcon('people')} Collaboratori</h3><div id="projectMembers" aria-live="polite">Caricamento…</div></section>
     </div></div>`;
+  $('.project-jumps').onclick = event => {
+    const button = event.target.closest('button');
+    if (!button) return;
+    const section = $('#detailModal').querySelector(button.dataset.target).closest('.detail-section');
+    section.tabIndex = -1;
+    section.focus({preventScroll:true});
+    section.scrollIntoView({block:'start'});
+  };
   loadMembers(p);
   loadDocList(p.id);
   $('#detailModal').dataset.projectId = id;
@@ -1141,7 +1155,10 @@ $('#close').onclick = closeModal;
 $('#cancel').onclick = closeModal;
 $('#detailClose').onclick = () => { $('#detailModal').classList.remove('open'); render(); };
 $('#search').oninput = render;
-$('#filter').onchange = render;
+$('#filter').onchange = () => {
+  if (matchMedia('(max-width: 700px)').matches) $('.filters').open = false;
+  render();
+};
 $('#projectSort').onchange = e => { sortKey = e.target.value; sortDir = sortKey === 'name' ? 1 : -1; render(); };
 $('#repo_url').addEventListener('blur', loadGithubInfo);
 
@@ -1240,7 +1257,9 @@ $('#modal').addEventListener('click', e => { if (e.target === e.currentTarget) c
 /* Reuse the same navigation on small screens. */
 const mobileNav = $('.app > aside nav').cloneNode(true);
 mobileNav.className = 'mobile-nav';
-mobileNav.querySelector('[id]')?.removeAttribute('id');
+const mobileHome = mobileNav.querySelector('[data-view="overview"]');
+mobileHome.replaceChildren(mobileHome.querySelector('svg'), 'Home');
+mobileHome.setAttribute('aria-label', 'Spazio di lavoro');
 mobileNav.querySelectorAll('button').forEach(button => {
   button.onclick = () => activateView(button.dataset.view);
 });

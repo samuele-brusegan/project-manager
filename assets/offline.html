@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="it">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#404fc7">
+<title>Project Hub · Offline</title>
+<style>
+body{margin:0;display:grid;place-items:center;min-height:100svh;background:#f5f6fa;color:#202942;font:16px/1.5 system-ui}
+main{padding:24px;max-width:22rem}
+b,button{background:#404fc7;color:white;border:0;border-radius:12px;padding:12px 18px;font:600 16px system-ui}
+b{display:inline-block;font-size:22px}
+h1{font-size:24px;margin-bottom:0}
+p{margin:6px 0 24px}
+</style>
+<main><b>ph</b><h1>Connessione assente</h1>
+<p>Project Hub si riaprirà al ritorno della rete.</p>
+<button onclick="location.reload()">Riprova</button></main>
+<script>
+async function reconnect() {
+  if (navigator.onLine && !document.hidden) {
+    try {
+      const result = await fetch('./assets/app.webmanifest', {method:'HEAD', cache:'no-store'});
+      if (result.ok) return location.reload();
+    } catch { /* The network is up but the server is still unreachable. */ }
+  }
+  setTimeout(reconnect, 5000);
+}
+addEventListener('online', () => location.reload());
+setTimeout(reconnect, 2500);
+</script>
+</html>

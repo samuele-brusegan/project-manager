@@ -1,0 +1,83 @@
+.filters .filter-symbol {display:none}
+
+.project-jumps {display:none}
+
+.offline-status {
+  position:fixed;bottom:calc(68px + env(safe-area-inset-bottom));left:50%;
+  transform:translateX(-50%);z-index:1000;background:#202942;color:white;
+  font-size:13px;width:max-content;max-width:95vw;padding:9px 14px;
+  border-radius:10px;pointer-events:none
+}
+#installHub {margin-bottom:16px;min-height:44px}
+
+/* Smartphone */
+@media (max-width: 700px) {
+  .app main > header {height:48px;padding:0 14px}
+  .content {padding:10px 12px calc(84px + env(safe-area-inset-bottom))}
+  .mobile-nav {
+    display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:0;
+    height:auto;padding:4px 2px calc(4px + env(safe-area-inset-bottom));
+    box-shadow:none;border-top:1px solid var(--line)
+  }
+  .mobile-nav .nav {width:100%;min-width:0;padding:4px 0;gap:4px;line-height:1.2}
+  .mobile-nav .nav svg {width:20px;height:20px}
+  .welcome {margin:0 0 10px;align-items:center;gap:6px}
+  .welcome h1 {font-size:clamp(19px,5.6vw,23px)}
+  .welcome:has(.home-actions:not([hidden])) #fleetLine {display:none}
+  .home-actions {gap:6px;flex-wrap:nowrap}
+  .content .action-icon,.content .icon-btn,#notifBtn {width:44px;height:44px;min-width:44px}
+  input:not([type=checkbox],[type=radio]),textarea {font-size:16px}
+  .content > .section-head {margin:0 0 10px}
+  .section-head .tools {display:flex;flex-wrap:nowrap;gap:6px;width:100%}
+  .tools .search {min-width:0;flex:1;height:44px;padding:0 9px}
+  .tools #search {width:100%;min-width:0;font-size:16px}
+  #projectSort {width:111px;height:44px;padding:0 2px 0 6px;font-size:13px}
+  .filters summary {display:grid;place-items:center;width:44px;height:44px;padding:0}
+  .filters summary span,.filters summary::after {display:none}
+  .filters summary .filter-symbol {display:block}
+  .filters[open] summary,.filters:has(option:not([value=all]):checked) summary {
+    background:var(--blue);color:white
+  }
+  .filters .filter-panel {right:0;left:auto;max-width:90vw}
+  .catalog-head {margin:0 0 6px}
+  .hub-catalog,.hub-catalog.dense {grid-template-columns:minmax(0,1fr);gap:0}
+  .hub-catalog .hub-project {
+    display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;
+    padding:6px 12px;gap:4px 8px;border-radius:0;border-width:0 0 1px;box-shadow:none
+  }
+  .hub-project:first-child {border-radius:12px 12px 0 0}
+  .hub-project:last-child {border-radius:0 0 12px 12px}
+  .hub-project > * {grid-column:1/-1;margin:0}
+  .hub-project .hub-project-top {grid-area:1/2;justify-self:end;margin-right:-8px}
+  .hub-project-top .entity {display:none}
+  .hub-project h3 {grid-area:1/1}
+  .hub-project h3 button {width:100%;min-height:44px;overflow-wrap:anywhere}
+  .hub-project .activity-line {grid-column:1;flex-wrap:wrap;justify-content:start;gap:5px}
+  .hub-project .activity-line time {margin:0}
+  .hub-project .tile-status {grid-column:2;justify-self:end}
+  .hub-project .tile-meta {margin:0;padding:0;border:0;min-height:38px;flex-wrap:wrap}
+  .tile-link {display:flex;align-items:center;min-height:42px}
+  .command-layout,.command-side {gap:10px}
+  .command-agenda,.deadline-chart,.resume-projects,.repo-attention {padding:12px;box-shadow:none}
+  .command-side .resume-projects {order:-1}
+  .command-agenda .hub-section-head {flex-wrap:nowrap;gap:6px;margin-bottom:8px}
+  .priority-filter {flex-direction:column;gap:2px;align-items:start}
+  #agendaPriority {height:40px}
+  .agenda-tabs {display:grid;grid-template-columns:repeat(3,1fr);gap:2px;padding:6px 0}
+  .agenda-tabs button {min-height:44px;padding:4px;white-space:normal}
+  .resume-row > button:first-child,.chart-row {min-height:44px}
+  .project-page .detail-head {flex-direction:row;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:8px}
+  .detail-head > div:first-child {flex:1 1 130px;min-width:0}
+  .project-page .detail-head h1 {font-size:21px;overflow-wrap:anywhere}
+  .project-page .detail-section {padding:14px}
+  .project-layout {gap:12px}
+  .project-jumps {display:grid;grid-template-columns:repeat(4,1fr);margin:0 0 14px}
+  .project-jumps button {
+    display:grid;place-items:center;gap:4px;padding:6px 0;min-height:48px;
+    background:none;border:0;color:var(--blue);font-size:12px;font-weight:600
+  }
+  .project-jumps svg {width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:1.5}
+  .project-layout .detail-section {scroll-margin-top:68px}
+  .hub-project:only-child {border-radius:12px}
+  #loginScreen:not([hidden]) ~ .mobile-nav {display:none}
+}

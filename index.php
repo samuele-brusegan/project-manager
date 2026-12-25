@@ -1,4 +1,11 @@
 <?php
+// Serve the worker at application scope, including subdirectory installations.
+if (($_SERVER['QUERY_STRING'] ?? '') === 'worker') {
+    header('Content-Type: application/javascript; charset=utf-8');
+    header('Cache-Control: no-cache');
+    readfile(__DIR__ . '/assets/worker.js');
+    exit;
+}
 $secureSession = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
     || strtolower((string)($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '')) === 'https';
 session_set_cookie_params([
@@ -308,7 +315,12 @@ if($fullScan&&$currentPaths){$ph=implode(',',array_fill(0,count($currentPaths),'
  if($a==='document-delete'){ $did=(int)($in['document_id']??0); $s=$db->prepare('SELECT project_id FROM documents WHERE id=?'); $s->execute([$did]); $pid=$s->fetchColumn(); if(!$pid)json(['error'=>'Documento non trovato'],404); requireProject((int)$pid,$uid,true); $db->prepare('DELETE FROM documents WHERE id=?')->execute([$did]); json(['ok'=>1]); }
 }
 renderInterface:
-?><!doctype html><html lang="it"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Project Hub</title><link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;500;600;700;800&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet"><link rel="stylesheet" href="assets/style.css?v=36"><link rel="stylesheet" href="assets/workspace.css?v=19"><link rel="stylesheet" href="assets/docs.css?v=2"></head><body data-authority="<?= htmlspecialchars($authority, ENT_QUOTES) ?>">
+?><!doctype html><html lang="it"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Project Hub</title>
+<meta name="theme-color" content="#404fc7">
+<link rel="manifest" href="assets/app.webmanifest">
+<link rel="apple-touch-icon" href="assets/hub-180.png">
+<link rel="icon" href="assets/hub-192.png">
+<script defer src="assets/pwa.js?v=1"></script><link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;500;600;700;800&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet"><link rel="stylesheet" href="assets/style.css?v=36"><link rel="stylesheet" href="assets/workspace.css?v=19"><link rel="stylesheet" href="assets/docs.css?v=2"><link rel="stylesheet" href="assets/mobile.css?v=2"></head><body data-authority="<?= htmlspecialchars($authority, ENT_QUOTES) ?>">
 <div id="loginScreen" class="login-screen" hidden>
   <div class="waybill login-box">
     <div class="waybill-head">
@@ -360,9 +372,9 @@ renderInterface:
     <div class="section-head">
 
       <div class="tools">
-        <div class="search"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/></svg><input id="search" placeholder="Cerca progetto…" aria-label="Cerca"></div>
+        <div class="search"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/></svg><input id="search" placeholder="Cerca…" aria-label="Cerca per nome, task, repository o percorso"></div>
         <select id="projectSort" aria-label="Ordina progetti"><option value="stamp">Più recenti</option><option value="name">Nome</option><option value="colli">Task aperti</option></select>
-        <details class="filters"><summary>Filtri</summary><div class="filter-panel"><label>Stato<select id="filter"><option value="all">Tutti gli stati</option><option value="active">In corso</option><option value="paused">In pausa</option><option value="completed">Completati</option></select></label></div></details>
+        <details class="filters"><summary aria-label="Filtri" title="Filtri"><svg class="filter-symbol" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M3 7h3m6 0h9M3 17h9m6 0h3"/><circle cx="9" cy="7" r="3"/><circle cx="15" cy="17" r="3"/></svg><span>Filtri</span></summary><div class="filter-panel"><label>Stato<select id="filter"><option value="all">Tutti gli stati</option><option value="active">In corso</option><option value="paused">In pausa</option><option value="completed">Completati</option></select></label></div></details>
 
       </div>
     </div>
@@ -370,7 +382,7 @@ renderInterface:
 
     <section id="listPage" class="project-page" aria-label="Elenco completo"></section>
     <section id="adminPage" class="project-page" aria-label="Amministrazione"><button type="button" class="back-button" onclick="activateView('overview')">← Torna allo spazio di lavoro</button><div class="settings-heading"><div><h1>Amministrazione</h1><p class="sub">Gestisci utenti e accesso al sito.</p></div><button type="button" class="primary settings-action" id="adminCreate">Nuovo utente</button></div><div id="adminUsers"></div></section>
-    <section id="accountPage" class="project-page" aria-label="Account"><button type="button" class="back-button" id="accountBack">← Torna allo spazio di lavoro</button><div class="settings-heading"><div><h1>Personale</h1><p class="sub">Profilo, sicurezza e preferenze personali.</p></div><span class="account-identity" id="accountIdentity"></span></div><div class="account-layout"><section class="account-section"><h2>Profilo</h2><form id="accountForm"><label>Nome<input id="accountName" required maxlength="120" autocomplete="name"></label><label>Email<input id="accountEmail" type="email" disabled></label><button class="primary">Salva nome</button></form></section><section class="account-section"><h2>Password</h2><p>Per gli account con accesso tramite password.</p><form id="passwordForm"><label>Password attuale<input id="currentPassword" type="password" required autocomplete="current-password"></label><label>Nuova password<input id="newPassword" type="password" required minlength="8" autocomplete="new-password"></label><label>Conferma nuova password<input id="confirmPassword" type="password" required minlength="8" autocomplete="new-password"></label><button class="secondary">Cambia password</button></form></section><section class="account-section"><h2>Preferenze</h2><button type="button" class="secondary" id="adminButton" hidden>Amministrazione utenti</button> <button type="button" class="secondary" id="themeToggle">Tema chiaro</button> <button type="button" class="secondary" id="logoutBtn">Esci</button></section></div></section>
+    <section id="accountPage" class="project-page" aria-label="Account"><button type="button" class="back-button" id="accountBack">← Torna allo spazio di lavoro</button><div class="settings-heading"><div><h1>Personale</h1><p class="sub">Profilo, sicurezza e preferenze personali.</p></div><span class="account-identity" id="accountIdentity"></span></div><div class="account-layout"><section class="account-section"><h2>Profilo</h2><button type="button" class="secondary" hidden id="installHub">Installa Project Hub</button><p hidden id="installGuide" class="sub">Per installare Project Hub, apri Condividi e scegli “Aggiungi alla schermata Home”.</p><form id="accountForm"><label>Nome<input id="accountName" required maxlength="120" autocomplete="name"></label><label>Email<input id="accountEmail" type="email" disabled></label><button class="primary">Salva nome</button></form></section><section class="account-section"><h2>Password</h2><p>Per gli account con accesso tramite password.</p><form id="passwordForm"><label>Password attuale<input id="currentPassword" type="password" required autocomplete="current-password"></label><label>Nuova password<input id="newPassword" type="password" required minlength="8" autocomplete="new-password"></label><label>Conferma nuova password<input id="confirmPassword" type="password" required minlength="8" autocomplete="new-password"></label><button class="secondary">Cambia password</button></form></section><section class="account-section"><h2>Preferenze</h2><button type="button" class="secondary" id="adminButton" hidden>Amministrazione utenti</button> <button type="button" class="secondary" id="themeToggle">Tema chiaro</button> <button type="button" class="secondary" id="logoutBtn">Esci</button></section></div></section>
     <section id="detailModal" class="project-page" aria-label="Dettaglio progetto"><button type="button" id="detailClose" class="back-button">← Torna alla vista precedente</button><div id="detail"></div></section>
     <section id="docModal" class="project-page doc-page" aria-label="Documentazione progetto"></section>
   </section>
@@ -392,4 +404,4 @@ renderInterface:
     <div class="form-actions"><button type="button" class="secondary" id="cancel">Annulla</button><button class="primary">Salva progetto</button></div>
   </form>
 </div></div>
-<script src="assets/workspace.js?v=20"></script><script src="assets/force-map.js?v=3"></script><script src="assets/controls.js?v=3"></script><script src="assets/app.js?v=43"></script><script src="assets/docs.js?v=3"></script></body></html>
+<script src="assets/workspace.js?v=20"></script><script src="assets/force-map.js?v=3"></script><script src="assets/controls.js?v=3"></script><script src="assets/app.js?v=44"></script><script src="assets/docs.js?v=3"></script></body></html>
