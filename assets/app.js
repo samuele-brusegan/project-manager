@@ -75,7 +75,8 @@ function daysSince(v) {
 /* ---------- stati ---------- */
 function stampFor(p) {
   const rot = 'stamp-rot-' + (p.id % 3 + 1);
-  const age = daysSince(p.updated_at || p.commit_date);
+  const lastCodeActivity = codeActivity(p);
+  const age = lastCodeActivity ? Math.floor((Date.now() - lastCodeActivity) / 86400000) : null;
   if (p.status === 'completed') return `<span class="stamp g ${rot}">completato</span>`;
   if (p.status === 'paused') return `<span class="stamp n ${rot}">in pausa</span>`;
   if (age !== null && age >= 30) return `<span class="stamp a ${rot}">inattivo ${age} g</span>`;

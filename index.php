@@ -392,4 +392,4 @@ renderInterface:
     <div class="form-actions"><button type="button" class="secondary" id="cancel">Annulla</button><button class="primary">Salva progetto</button></div>
   </form>
 </div></div>
-<script src="assets/workspace.js?v=20"></script><script src="assets/force-map.js?v=3"></script><script src="assets/controls.js?v=3"></script><script src="assets/app.js?v=42"></script><script src="assets/docs.js?v=3"></script></body></html>
+<script src="assets/workspace.js?v=20"></script><script src="assets/force-map.js?v=3"></script><script src="assets/controls.js?v=3"></script><script src="assets/app.js?v=43"></script><script src="assets/docs.js?v=3"></script></body></html>
