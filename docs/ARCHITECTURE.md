@@ -63,13 +63,18 @@ Authorization: Bearer <relay-token>
     {"kind": "http-health", "data": {"url":"…","status":200,"ms":42}}
   ]
 }
-→ 200 {"ok":1, "server_time":"…", "commands":[…opzionale]}
+→ 200 {"ok":1, "server_time":"…", "expose_paths":["/home/…/project-manager"], "commands":[…opzionale]}
 ```
 
 - **Heartbeat implicito**: ogni report aggiorna `relays.last_seen_at`. Un
   report vuoto (`reports: []`) è il heartbeat puro.
 - **Manifest di capacità** al primo register: l'relay dichiara cosa sa
   osservare (`capabilities`) e il server gli assegna gli `environment_id`.
+- **`expose_paths`**: vista completa e idempotente dei percorsi associati a
+  quel relay in `locations`. Il relay la riconcilia con il proprio stato
+  locale: i nuovi percorsi vengono osservati al prossimo scan, quelli rimossi
+  spariscono dai report. Non è una coda di comandi: se una risposta si perde,
+  il passaggio successivo riporta lo stesso stato desiderato.
 - **`commands`** (opzionale, fase 2): il server può chiedere azioni
   ("rifai il report git di X", "pulla Y") nella stessa risposta —
   niente connessioni persistenti.
@@ -104,8 +109,10 @@ capovolto da pull a push: stessa whitelist di root, stesso vocabolario
 ## Sicurezza
 
 - Token per-relay, hash a riposo, revocabili singolarmente.
-- L'relay dichiara i propri root; il server non manda mai path né comandi
-  arbitrari (solo `kind` dal vocabolario).
+- L'relay dichiara i propri root locali; l'hub può aggiungere soltanto i
+  percorsi già associati a quel relay in `locations`. Il relay li tratta come
+  repository puntuali in sola lettura, non come radici da esplorare
+  ricorsivamente, e continua a non accettare comandi arbitrari.
 - Report in sola lettura di stato: niente codice eseguito su richiesta del
   server in fase 1.
 - TLS in produzione; `commands` eventualmente firmati.

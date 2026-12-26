@@ -1,8 +1,10 @@
 """Integration checks with synthetic credentials and an ephemeral loopback port."""
 import hmac
 import json
+import os
 import secrets
 import sys
+import tempfile
 import threading
 import time
 from http.client import HTTPConnection
@@ -55,6 +57,50 @@ try:
         assert request(site, signature, '/update', 'POST') == 403
         assert request(site, signature) == 200
         assert request(site, signature) == 403
+
+    old_config = os.environ.get('PROJECT_HUB_RELAY_CONFIG')
+    with tempfile.TemporaryDirectory() as tmp:
+        os.environ['PROJECT_HUB_RELAY_CONFIG'] = str(Path(tmp) / 'config.env')
+        exposed = Path(tmp) / 'exposed'
+        child = exposed / 'child'
+        (child / '.git').mkdir(parents=True)
+        assert agent.sync_exposure_from_response({'expose_paths': [str(exposed), 'relative/path']})
+        assert agent.load_exposed_paths() == [str(exposed)]
+        assert not agent.sync_exposure_from_response({'expose_paths': [str(exposed)]})
+        assert agent.repository_roots({}) == [exposed]
+        assert not agent.sync_exposure_from_response({})
+        assert agent.load_exposed_paths() == [str(exposed)]
+        assert agent.sync_exposure_from_response({'expose_paths': []})
+        assert agent.load_exposed_paths() == []
+        assert agent.repository_roots({}) == []
+
+        repo = Path(tmp) / 'repo'
+        repo.mkdir()
+        marker = Path(tmp) / 'fsmonitor-executed'
+        hook = Path(tmp) / 'fsmonitor-hook'
+        hook.write_text(f'#!/bin/sh\ntouch {marker}\n', encoding='utf-8')
+        hook.chmod(0o700)
+        assert agent.git(repo, 'init', '-q') == ''
+        agent.git(repo, 'config', 'core.fsmonitor', str(hook))
+        agent.git_status(repo)
+        assert not marker.exists()
+
+        tracked = repo / 'tracked.txt'
+        tracked.write_text('one\n', encoding='utf-8')
+        agent.git(repo, 'add', 'tracked.txt')
+        agent.git(repo, '-c', 'user.email=relay@example.test', '-c', 'user.name=Relay', 'commit', '-qm', 'init')
+        tracked.write_text('one\ntwo\n', encoding='utf-8')
+        diff_marker = Path(tmp) / 'external-diff-executed'
+        diff_hook = Path(tmp) / 'external-diff-hook'
+        diff_hook.write_text(f'#!/bin/sh\ntouch {diff_marker}\n', encoding='utf-8')
+        diff_hook.chmod(0o700)
+        agent.git(repo, 'config', 'diff.external', str(diff_hook))
+        assert agent.git_diff_stats(repo) == (1, 0)
+        assert not diff_marker.exists()
+    if old_config is None:
+        os.environ.pop('PROJECT_HUB_RELAY_CONFIG', None)
+    else:
+        os.environ['PROJECT_HUB_RELAY_CONFIG'] = old_config
     print('Relay checks OK')
 finally:
     server.shutdown()

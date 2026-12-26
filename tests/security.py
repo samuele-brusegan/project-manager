@@ -92,7 +92,24 @@ with tempfile.TemporaryDirectory() as tmp:
         assert call(a,'agent-update',{'computer_id':computer},csrf)['queued']
         result = agent_report(['/one', '/two'])
         assert result['accepted'] == 3 and result['update_requested']
+        assert result['expose_paths'] == ['/private/repo'], result
         assert not agent_report(['/one','/two'])['update_requested']
+        project_a = call(a,'list')[0]['id']
+        exposed = call(a,'relay-expose',{'project_id':project_a,'folder':'/exposed/repo'},extra_headers=auth)
+        assert exposed['ok'] and exposed['computer_id'] == computer and not exposed['existed'], exposed
+        assert set(exposed['expose_paths']) == {'/private/repo','/exposed/repo'}, exposed
+        invalid = call(a,'relay-expose',{'project_id':project_a,'folder':'relative/repo'},extra_headers=auth)
+        assert 'Percorso non valido' in invalid.get('error',''), invalid
+        computer_b = call(b,'computers')[0]['id']
+        token_b = call(b,'agent-token-create',{'computer_id':computer_b},user_b['csrf'])['token']
+        auth_b = {'Authorization':'Bearer ' + token_b}
+        forbidden = call(b,'relay-expose',{'project_id':project_a,'folder':'/forbidden/repo'},extra_headers=auth_b)
+        assert forbidden.get('error') == 'Non autorizzato', forbidden
+        wrong_machine = call(a,'relay-expose',{'project_id':project_a,'folder':'/wrong-machine/repo','computer_id':computer_b},extra_headers=auth)
+        assert wrong_machine.get('error') == 'Computer non trovato', wrong_machine
+        poll = call(a,'relay-poll',extra_headers=auth)
+        assert set(poll['expose_paths']) == {'/private/repo','/exposed/repo'}, poll
+        assert set(agent_report(['/one','/two'])['expose_paths']) == {'/private/repo','/exposed/repo'}
         assert call(a,'list')[0]['activity_at']
         assert sorted(row['path'] for row in call(a, 'agent-state') if row['kind'] == 'git-status') == ['/one', '/two']
         assert agent_report(['/two'])['accepted'] == 2

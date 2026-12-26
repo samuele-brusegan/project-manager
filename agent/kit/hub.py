@@ -13,7 +13,8 @@ Stdlib only. JSON on stdout for easy agent consumption.
   hub task delete --project ID|NAME --id ID
   hub project add --name "..." [--description "..."] [--status active|paused|done]
                   [--provider GitHub|Gitea|Altro] [--repo-url URL]
-                  [--computer-id N --folder PATH [--port N]]
+                  [--folder PATH [--computer-id N] [--port N]]
+  hub expose --project ID|NAME --folder PATH [--computer-id N] [--port N]
   hub docs --project ID|NAME
   hub doc --id ID
   hub doc-new --project ID|NAME --title "..."
@@ -137,6 +138,16 @@ def cmd_project_add(args) -> None:
     out(hubclient.api("relay-project-create", payload, method="POST"))
 
 
+def cmd_expose(args) -> None:
+    project = hubclient.find_project(projects(), args.project)
+    payload = {"project_id": project["id"], "folder": args.folder}
+    if args.computer_id is not None:
+        payload["computer_id"] = args.computer_id
+    if args.port is not None:
+        payload["port"] = args.port
+    out(hubclient.api("relay-expose", payload, method="POST"))
+
+
 def cmd_docs(args) -> None:
     project = hubclient.find_project(projects(), args.project)
     out(hubclient.api("relay-documents", {"project_id": project["id"]}))
@@ -226,6 +237,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--folder")
     p.add_argument("--port", type=int)
     p.set_defaults(func=cmd_project_add)
+
+    p = sub.add_parser("expose", help="associa un percorso e lo espone tramite il relay")
+    p.add_argument("--project", required=True)
+    p.add_argument("--folder", required=True)
+    p.add_argument("--computer-id", type=int)
+    p.add_argument("--port", type=int)
+    p.set_defaults(func=cmd_expose)
 
     p = sub.add_parser("docs", help="documenti di un progetto")
     p.add_argument("--project", required=True)

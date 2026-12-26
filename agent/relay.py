@@ -18,6 +18,8 @@ Configuration, in order of precedence:
 
 HUB_URL is the app entry point, e.g. https://hub.example.com/index.php
 HUB_ROOTS is a comma-separated list of repository paths or parent directories to inspect.
+Hub-managed project locations returned as expose_paths are persisted in
+exposed-paths.json next to the configuration and scanned as exact repositories.
 """
 
 from __future__ import annotations
@@ -39,7 +41,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse
 
-VERSION = "0.11.0"
+VERSION = "0.12.0"
 TIMEOUT = 8
 DEFAULT_SERVER_INTERVAL = 300
 DEFAULT_LOCAL_INTERVAL = 3
@@ -48,6 +50,9 @@ DEFAULT_POLL_INTERVAL = 15
 LOCAL_LOG_INTERVAL = 300
 RELAY_SCAN_WAIT = 0.8
 DEFAULT_RELAY_PORT = 8797
+EXPOSED_PATHS_FILE = "exposed-paths.json"
+MAX_EXPOSED_PATHS = 200
+MAX_EXPOSED_PATH_LENGTH = 4096
 def _config_candidates() -> list[Path]:
     candidates = []
     for var in ("PROJECT_HUB_RELAY_CONFIG", "PROJECT_HUB_AGENT_CONFIG"):
@@ -111,7 +116,7 @@ def int_cfg(cfg: dict[str, str], key: str, default: int, minimum: int = 1) -> in
 def git(path: Path, *args: str) -> str:
     env = dict(os.environ, GIT_OPTIONAL_LOCKS="0")
     result = subprocess.run(
-        ["git", "-C", str(path), *args],
+        ["git", "-c", "core.fsmonitor=false", "-c", "diff.external=", "-C", str(path), *args],
         check=False,
         capture_output=True,
         text=True,
@@ -292,6 +297,93 @@ def configured_roots(cfg: dict[str, str]) -> list[str]:
     return [root.strip() for root in cfg.get("HUB_ROOTS", "").split(",") if root.strip()]
 
 
+def exposed_paths_file() -> Path:
+    return config_path().parent / EXPOSED_PATHS_FILE
+
+
+def _clean_exposed_paths(paths: object) -> list[str]:
+    if not isinstance(paths, list):
+        return []
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for value in paths:
+        if not isinstance(value, str):
+            continue
+        raw = value.strip()
+        if (
+            not raw
+            or len(raw) > MAX_EXPOSED_PATH_LENGTH
+            or "\0" in raw
+            or any(ord(char) < 32 or ord(char) == 127 for char in raw)
+        ):
+            continue
+        try:
+            expanded = os.path.expanduser(raw)
+            if not os.path.isabs(expanded):
+                continue
+            normalized = str(Path(expanded))
+        except (OSError, RuntimeError, ValueError):
+            continue
+        if normalized in seen:
+            continue
+        seen.add(normalized)
+        cleaned.append(normalized)
+        if len(cleaned) >= MAX_EXPOSED_PATHS:
+            break
+    return cleaned
+
+
+_exposed_paths_lock = threading.Lock()
+
+
+def load_exposed_paths() -> list[str]:
+    try:
+        data = json.loads(exposed_paths_file().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    if isinstance(data, dict):
+        data = data.get("paths")
+    return _clean_exposed_paths(data)
+
+
+def write_exposed_paths(paths: list[str]) -> None:
+    target = exposed_paths_file()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temporary = target.with_name(target.name + ".tmp")
+    temporary.write_text(json.dumps({"paths": paths}, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    os.chmod(temporary, 0o600)
+    os.replace(temporary, target)
+
+
+def sync_exposed_paths(paths: object) -> bool:
+    desired = _clean_exposed_paths(paths)
+    with _exposed_paths_lock:
+        current = load_exposed_paths()
+        if current == desired:
+            return False
+        write_exposed_paths(desired)
+    added = sorted(set(desired) - set(current))
+    removed = sorted(set(current) - set(desired))
+    print(
+        "relay: percorsi hub sincronizzati"
+        + (f" (+{len(added)}: {', '.join(added)})" if added else "")
+        + (f" (-{len(removed)}: {', '.join(removed)})" if removed else ""),
+        file=sys.stderr,
+    )
+    _discovery_cache.update({"key": "", "time": 0.0, "roots": []})
+    return True
+
+
+def sync_exposure_from_response(response: object) -> bool:
+    if not isinstance(response, dict) or "expose_paths" not in response:
+        return False
+    try:
+        return sync_exposed_paths(response.get("expose_paths") or [])
+    except Exception as error:
+        print(f"relay: sync percorsi hub failed: {error}", file=sys.stderr)
+        return False
+
+
 DISCOVERY_TTL = 60
 DISCOVERY_MAX_DEPTH = 3
 DISCOVERY_MAX_REPOS = 200
@@ -327,15 +419,18 @@ def discover_repositories(root: str) -> list[Path]:
 
 
 def repository_roots(cfg: dict[str, str]) -> list[Path]:
-    key = cfg.get("HUB_ROOTS", "")
+    exposed = load_exposed_paths()
+    key = repr((cfg.get("HUB_ROOTS", ""), exposed))
     now = time.time()
     if _discovery_cache["key"] == key and now - float(_discovery_cache["time"]) < DISCOVERY_TTL:
         return list(_discovery_cache["roots"])  # type: ignore[arg-type]
     roots: list[Path] = []
     seen: set[str] = set()
-    for root in configured_roots(cfg):
+    sources = [(root, False) for root in configured_roots(cfg)]
+    sources += [(root, True) for root in exposed]
+    for root, exact in sources:
         try:
-            candidates = discover_repositories(root)
+            candidates = [Path(root).expanduser()] if exact else discover_repositories(root)
         except Exception as error:
             print(f"relay: discovery failed for {root}: {error}", file=sys.stderr)
             candidates = [Path(root).expanduser()]
@@ -439,12 +534,11 @@ def send(cfg: dict[str, str]) -> dict:
     return send_payload(cfg, collect(cfg, include_logs=True))
 
 
-def poll_update_requested(cfg: dict[str, str]) -> bool:
-    """Leggero check per aggiornamenti in coda: consuma la richiesta pendente."""
+def poll_server(cfg: dict[str, str]) -> dict:
     url = cfg.get("HUB_URL", "").rstrip("/")
     token = cfg.get("HUB_TOKEN", "")
     if not url or not token:
-        return False
+        return {}
     request = urllib.request.Request(
         url + ("&" if "?" in url else "?") + "api=relay-poll",
         headers={
@@ -455,9 +549,10 @@ def poll_update_requested(cfg: dict[str, str]) -> bool:
     )
     try:
         with urllib.request.urlopen(request, timeout=TIMEOUT) as response:
-            return bool(json.loads(response.read() or b"{}").get("update"))
+            payload = json.loads(response.read() or b"{}")
+            return payload if isinstance(payload, dict) else {}
     except Exception:
-        return False
+        return {}
 
 
 class RelayState:
@@ -814,11 +909,16 @@ def watch(cfg: dict[str, str], server_interval: int, local_interval: int) -> Non
         if now >= next_poll:
             next_poll = now + poll_interval
             try:
-                if poll_update_requested(cfg):
+                poll = poll_server(cfg)
+                if sync_exposure_from_response(poll):
+                    scan_state["completed_at"] = 0.0
+                    next_push = min(next_push, now + local_interval) if next_push else 0.0
+                if poll.get("update"):
                     request_update()
             except Exception as error:
                 print(f"relay: update poll failed: {error}", file=sys.stderr)
         if now >= next_push:
+            follow_up_scan = False
             try:
                 include_logs = now >= next_log_push
                 if now - float(scan_state["completed_at"]) < 60 and state.snapshot():
@@ -833,6 +933,9 @@ def watch(cfg: dict[str, str], server_interval: int, local_interval: int) -> Non
                     if include_logs:
                         scan_state["logs_at"] = completed
                 response = send_payload(cfg, reports)
+                if sync_exposure_from_response(response):
+                    scan_state["completed_at"] = 0.0
+                    follow_up_scan = True
                 if response.get("update_requested") is True:
                     try:
                         request_update()
@@ -842,7 +945,7 @@ def watch(cfg: dict[str, str], server_interval: int, local_interval: int) -> Non
                     next_log_push = now + log_interval
             except Exception as error:
                 print(f"relay: report failed: {error}", file=sys.stderr)
-            next_push = now + server_interval
+            next_push = now + (local_interval if follow_up_scan else server_interval)
         time.sleep(1)
 
 
@@ -859,10 +962,20 @@ def main() -> None:
         return
     if command == "report":
         result = send(cfg)
+        update_requested = result.get("update_requested") is True
+        if sync_exposure_from_response(result):
+            try:
+                follow_up = send(cfg)
+                follow_up["update_requested"] = update_requested or follow_up.get("update_requested") is True
+                follow_up["exposure_changed"] = True
+                result = follow_up
+            except Exception as error:
+                result["exposure_changed"] = True
+                result["exposure_follow_up_error"] = str(error)
         print(json.dumps(result, ensure_ascii=False))
         # Anche i relay intermittenti onorano l'aggiornamento remoto: il file viene
         # sostituito e la prossima esecuzione userà la versione nuova (niente riavvio).
-        if result.get("update_requested") is True:
+        if update_requested or result.get("update_requested") is True:
             try:
                 apply_update_command(cfg)
             except Exception as error:

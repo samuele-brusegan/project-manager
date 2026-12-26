@@ -19,7 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import hubclient
 
 PROTOCOL_VERSION = "2024-11-05"
-SERVER_INFO = {"name": "project-hub", "version": "1.0.0"}
+SERVER_INFO = {"name": "project-hub", "version": "1.1.0"}
 
 
 def _text(payload) -> dict:
@@ -90,7 +90,7 @@ TOOLS = [
     },
     {
         "name": "hub_create_project",
-        "description": "Crea un progetto (il token diventa proprietario). Opzionale: description, status, provider, repo_url e una location (computer_id + folder, port).",
+        "description": "Crea un progetto (il token diventa proprietario). Opzionale: description, status, provider, repo_url e una location (folder assoluto, port, computer_id; senza computer_id usa la macchina del token).",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -104,6 +104,20 @@ TOOLS = [
                 "port": {"type": "integer"},
             },
             "required": ["name"],
+        },
+    },
+    {
+        "name": "hub_expose_path",
+        "description": "Associa un percorso assoluto a un progetto e lo fa esporre dal relay della macchina. Senza computer_id usa la macchina del token.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project": {"type": ["string", "integer"], "description": "id o nome progetto"},
+                "folder": {"type": "string", "description": "percorso assoluto del repository"},
+                "computer_id": {"type": "integer"},
+                "port": {"type": "integer"},
+            },
+            "required": ["project", "folder"],
         },
     },
     {
@@ -232,6 +246,15 @@ def call_tool(name: str, args: dict) -> dict:
             if args.get("port") is not None:
                 payload["port"] = int(args["port"])
             return _text(hubclient.api("relay-project-create", payload, method="POST"))
+        if name == "hub_expose_path":
+            args = args or {}
+            project = _project_ref(args)
+            payload = {"project_id": project["id"], "folder": args["folder"]}
+            if args.get("computer_id") is not None:
+                payload["computer_id"] = int(args["computer_id"])
+            if args.get("port") is not None:
+                payload["port"] = int(args["port"])
+            return _text(hubclient.api("relay-expose", payload, method="POST"))
         if name == "hub_tasks":
             return _text(_tasks(args or {}))
         if name == "hub_relay_state":

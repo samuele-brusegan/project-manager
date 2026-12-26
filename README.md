@@ -54,6 +54,8 @@ Nell’app salvare i percorsi reali dell’host, ad esempio `/home/samuele/devel
 
 Ogni computer registrato può ospitare un piccolo relay che invia snapshot di stato (git, heartbeat) con un semplice `POST /api/relay-report` autenticato da token revocabile (il nome legacy `agent-*` continua a funzionare). Nella vista Mappa o Relays, la scheda di un computer ha il pulsante **Copia installazione**: un click genera il token e copia negli appunti un comando `curl … | sh` da incollare nel terminale della macchina remota. L'installer (`agent/install.sh`, servito da `?api=relay-install`) scarica `agent/relay.py` (servito da `?api=relay-source`), scrive la configurazione in `~/.local/share/project-hub-relay/config.env` e avvia la modalità `watch`, mantenendola attiva tramite cron (`@reboot` più un controllo ogni 5 minuti). Le installazioni precedenti in `~/.local/share/project-hub-agent/` continuano a funzionare grazie al fallback di configurazione. Le cartelle dei progetti associate al computer vengono precompilate in `HUB_ROOTS`; una voce può essere sia un repository sia una cartella contenitore, nel qual caso il relay cerca repository Git fino a tre livelli di profondità.
 
+Dal relay 0.12.0 non serve reinstallare quando nasce una nuova associazione progetto-percorso: `relay-poll` e `relay-report` restituiscono `expose_paths`, cioè l'elenco completo dei percorsi associati a quel computer nella hub. Il relay salva lo stato in `exposed-paths.json` accanto a `config.env`, lo unisce a `HUB_ROOTS` e scansiona quei percorsi come repository puntuali (senza esplorazione ricorsiva). La sincronizzazione è completa e idempotente: modificare o rimuovere una location aggiorna l'advertising al passaggio successivo, mentre i root scritti manualmente in `HUB_ROOTS` restano una configurazione locale. I relay precedenti devono essere aggiornati una volta con il pulsante **Aggiorna**.
+
 In modalità `watch` un solo relay invia i report a `HUB_URL` ogni 300 secondi e serve i dati live su `127.0.0.1:8797`. Per autorizzare anche le due pagine locali aggiungi al file `~/.local/share/project-hub-relay/config.env` la riga seguente e riavvia il processo watch.
 
 ```dotenv
@@ -72,7 +74,7 @@ Quando il relay locale non è raggiungibile, il pulsante di aggiornamento copia 
 
 La vista **Agenti AI** dell'aside offre **Collega agenti AI** per ogni computer: copia un comando `curl … | sh` (`?api=relay-kit`) che installa su quella macchina:
 
-- `hub` — CLI JSON (`hub projects`, `hub tasks`, `hub state`, `hub task add`, `hub doc …`) in `~/.local/bin`;
+- `hub` — CLI JSON (`hub projects`, `hub tasks`, `hub state`, `hub expose`, `hub task add`, `hub doc …`) in `~/.local/bin`;
 - `hub-mcp` — server MCP stdio con tool `hub_*` (progetti, task, stato relay, documenti), registrato automaticamente in Devin, Claude Code, Cursor e Windsurf;
 - una skill `project-hub` in `~/.config/devin/skills/`, `~/.claude/skills/` e `~/.agents/skills/` che insegna agli agenti a usare la hub.
 
@@ -80,7 +82,7 @@ Le credenziali vengono riusate dalla config del relay se presente, altrimenti se
 
 ### API bearer `relay-*`
 
-Oltre a `relay-report`, il token bearer autorizza un sottoinsieme di lettura/scrittura per client programmatici (MCP, CLI, script): `relay-whoami`, `relay-projects`, `relay-project-create`, `relay-state`, `relay-computers`, `relay-task`, `relay-task-delete`, `relay-documents`, `relay-document`, `relay-document-create`, `relay-document-save`, `relay-document-rename`, `relay-document-tag`, `relay-document-restore`, `relay-document-delete`. `relay-project-create` (POST) crea un progetto — il token diventa proprietario — con `name`, `description`, `status`, `provider`, `repo_url` e, opzionalmente, una location (`computer_id`, `folder`, `port`). Le altre scritture richiedono ruolo editor/owner sul progetto, esattamente come l'interfaccia. Le azioni `agent-*` storiche restano accettate come alias.
+Oltre a `relay-report`, il token bearer autorizza un sottoinsieme di lettura/scrittura per client programmatici (MCP, CLI, script): `relay-whoami`, `relay-projects`, `relay-project-create`, `relay-expose`, `relay-state`, `relay-computers`, `relay-task`, `relay-task-delete`, `relay-documents`, `relay-document`, `relay-document-create`, `relay-document-save`, `relay-document-rename`, `relay-document-tag`, `relay-document-restore`, `relay-document-delete`. `relay-project-create` (POST) crea un progetto — il token diventa proprietario — con `name`, `description`, `status`, `provider`, `repo_url` e, opzionalmente, una location (`folder`, `port`, `computer_id`; senza `computer_id` usa la macchina del token). `relay-expose` (POST) associa o aggiorna una location con `project_id`, `folder` assoluto, `computer_id` e `port` opzionali; l'hub la inserisce poi in `expose_paths` e il relay della macchina la recepisce al poll successivo. Le altre scritture richiedono ruolo editor/owner sul progetto, esattamente come l'interfaccia. Le azioni `agent-*` storiche restano accettate come alias.
 
 ## Funzioni
 - autenticazione multi-utente con password cifrate e sessioni;

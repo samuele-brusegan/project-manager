@@ -149,6 +149,22 @@ function consumeUpdateCommand($db,$computerId){
     $st->execute([time(),$computerId]);
     return $st->rowCount()>0;
 }
+function validExposablePath($path){
+    $path=trim((string)$path);
+    if($path===''||strlen($path)>4096||preg_match('/[\x00-\x1F\x7F]/',$path))return false;
+    $windows=strlen($path)>2&&ctype_alpha($path[0])&&$path[1]===':'&&in_array($path[2],['/', '\\'],true);
+    return str_starts_with($path,'/')||str_starts_with($path,'~/')||$windows;
+}
+function relayExposurePaths($db,$computerId,$uid){
+    $s=$db->prepare("SELECT DISTINCT TRIM(l.folder) AS folder FROM locations l JOIN projects p ON p.id=l.project_id JOIN computers c ON c.id=l.computer_id WHERE l.computer_id=? AND c.user_id=? AND TRIM(l.folder)<>'' AND (p.user_id=? OR EXISTS(SELECT 1 FROM project_members pm WHERE pm.project_id=p.id AND pm.user_id=?)) ORDER BY folder LIMIT 200");
+    $s->execute([(int)$computerId,(int)$uid,(int)$uid,(int)$uid]);
+    $paths=[];
+    foreach($s->fetchAll(PDO::FETCH_COLUMN) as $folder){
+        $folder=trim((string)$folder);
+        if(validExposablePath($folder)&&!in_array($folder,$paths,true))$paths[]=$folder;
+    }
+    return $paths;
+}
 function projectRole($id,$uid){global $db;$s=$db->prepare('SELECT CASE WHEN user_id=? THEN "owner" ELSE (SELECT role FROM project_members WHERE project_id=projects.id AND user_id=?) END FROM projects WHERE id=?');$s->execute([$uid,$uid,(int)$id]);return $s->fetchColumn()?:null;}
 function requireProject($id,$uid,$write=false){$role=projectRole($id,$uid);if(!$role||($write&&!in_array($role,['owner','editor'],true)))json(['error'=>'Non autorizzato']);return $role;}
 function event($uid,$pid,$message){global $db;$s=$db->prepare('INSERT INTO notifications(user_id,project_id,message) SELECT user_id,?,? FROM (SELECT user_id FROM projects WHERE id=? UNION SELECT user_id FROM project_members WHERE project_id=?) WHERE user_id<>?');$s->execute([$pid,$message,$pid,$pid,$uid]);}
@@ -167,7 +183,7 @@ if(isset($_GET['api'])){$a=$_GET['api'];$a=$relayAliases[$a]??$a;$in=body();
 // un report parziale (es. solo esito aggiornamento) non deve cancellare lo stato git.
 $fullScan=(bool)array_filter($reports,fn($r)=>($r['kind']??'')==='heartbeat');
 if($fullScan&&$currentPaths){$ph=implode(',',array_fill(0,count($currentPaths),'?'));$st=$db->prepare("DELETE FROM relay_reports WHERE computer_id=? AND kind IN ('git-status','git-log') AND (path IS NULL OR path NOT IN ($ph))");$st->execute(array_merge([$tok['computer_id']],$currentPaths));}elseif($fullScan){$db->prepare("DELETE FROM relay_reports WHERE computer_id=? AND kind IN ('git-status','git-log')")->execute([$tok['computer_id']]);}$db->prepare('UPDATE relay_tokens SET last_used_at=CURRENT_TIMESTAMP WHERE id=?')->execute([$tok['id']]);$db->prepare('UPDATE computers SET last_seen_at=CURRENT_TIMESTAMP WHERE id=?')->execute([$tok['computer_id']]);$db->exec("DELETE FROM relay_reports WHERE id NOT IN (SELECT id FROM (SELECT id,ROW_NUMBER() OVER (PARTITION BY computer_id,kind,IFNULL(path,'') ORDER BY id DESC) rn FROM relay_reports) WHERE rn<=10)");
-    json(['update_requested'=>consumeUpdateCommand($db,$tok['computer_id']),'ok'=>1,'accepted'=>$accepted,'server_time'=>date('c')]);}
+    json(['update_requested'=>consumeUpdateCommand($db,$tok['computer_id']),'expose_paths'=>relayExposurePaths($db,(int)$tok['computer_id'],(int)$tok['user_id']),'ok'=>1,'accepted'=>$accepted,'server_time'=>date('c')]);}
  if($a==='relay-source'||$a==='relay-install'||$a==='relay-kit'||$a==='relay-file'){
     if($a==='relay-source'){$candidates=[__DIR__.'/agent/relay.py',__DIR__.'/agent/agent.py'];}
     elseif($a==='relay-install'){$candidates=[__DIR__.'/agent/install.sh'];}
@@ -179,7 +195,7 @@ if($fullScan&&$currentPaths){$ph=implode(',',array_fill(0,count($currentPaths),'
  // API bearer per relay e agenti AI: token al posto di sessione+CSRF.
  // Letture: progetti, task, stato relay, computer, documenti.
  // Scritture: progetti (creazione), task e documenti, solo su progetti con ruolo editor/owner.
- $bearerActions=['relay-whoami','relay-poll','relay-update','relay-projects','relay-project-create','relay-state','relay-computers','relay-task','relay-task-delete','relay-documents','relay-document','relay-document-create','relay-document-save','relay-document-rename','relay-document-tag','relay-document-restore','relay-document-delete'];
+ $bearerActions=['relay-whoami','relay-poll','relay-update','relay-expose','relay-projects','relay-project-create','relay-state','relay-computers','relay-task','relay-task-delete','relay-documents','relay-document','relay-document-create','relay-document-save','relay-document-rename','relay-document-tag','relay-document-restore','relay-document-delete'];
  $bearerHdr=(string)($_SERVER['HTTP_AUTHORIZATION']??($_SERVER['REDIRECT_HTTP_AUTHORIZATION']??''));
  if($bearerHdr===''&&function_exists('apache_request_headers')){foreach(apache_request_headers()as $hk=>$hv){if(strtolower((string)$hk)==='authorization'){$bearerHdr=(string)$hv;break;}}}
  // relay-state esiste anche come API di sessione: senza Bearer si delega alla sessione.
@@ -195,13 +211,33 @@ if($fullScan&&$currentPaths){$ph=implode(',',array_fill(0,count($currentPaths),'
     $buName=(string)$db->query('SELECT name FROM users WHERE id='.(int)$uid)->fetchColumn();
     if($a==='relay-whoami'){json(['ok'=>1,'user_id'=>$uid,'computer_id'=>(int)$tok['computer_id'],'user'=>$buName]);}
     if($a==='relay-poll'){
-        json(['ok'=>1,'update'=>consumeUpdateCommand($db,(int)$tok['computer_id']),'server_time'=>date('c')]);
+        json(['ok'=>1,'update'=>consumeUpdateCommand($db,(int)$tok['computer_id']),'expose_paths'=>relayExposurePaths($db,(int)$tok['computer_id'],$uid),'server_time'=>date('c')]);
     }
     if($a==='relay-update'){
         $stmt=$db->prepare("INSERT OR REPLACE INTO relay_updates(computer_id,requested_at) SELECT id,? FROM computers WHERE id=? AND user_id=?");
         $stmt->execute([time(),(int)($bp['computer_id']??0),$uid]);
         if(!$stmt->rowCount())json(['error'=>'Macchina non disponibile'],404);
         json(['queued'=>true]);
+    }
+    if($a==='relay-expose'){
+        if($_SERVER['REQUEST_METHOD']!=='POST')json(['error'=>'Metodo non consentito'],405);
+        $pid=(int)($bp['project_id']??0);requireProject($pid,$uid,true);
+        $folder=trim((string)($bp['folder']??''));
+        if(!validExposablePath($folder))json(['error'=>'Percorso non valido: usa un percorso assoluto senza caratteri di controllo']);
+        $cid=(int)($bp['computer_id']??0);
+        if(!$cid)$cid=(int)$tok['computer_id'];
+        $s=$db->prepare('SELECT id FROM computers WHERE id=? AND user_id=?');$s->execute([$cid,$uid]);
+        if(!$s->fetchColumn())json(['error'=>'Computer non trovato']);
+        $portProvided=array_key_exists('port',$bp);$port=trim((string)($bp['port']??''));
+        if($portProvided&&$port!==''&&(!ctype_digit($port)||(int)$port<1||(int)$port>65535))json(['error'=>'Porta non valida']);
+        $existing=$db->prepare('SELECT id FROM locations WHERE project_id=? AND computer_id=? AND folder=?');$existing->execute([$pid,$cid,$folder]);$lid=(int)$existing->fetchColumn();
+        if($lid){
+            if($portProvided)$db->prepare('UPDATE locations SET port=? WHERE id=?')->execute([$port===''?null:(int)$port,$lid]);
+            json(['ok'=>1,'id'=>$lid,'computer_id'=>$cid,'folder'=>$folder,'existed'=>true,'expose_paths'=>relayExposurePaths($db,$cid,$uid)]);
+        }
+        $db->prepare('INSERT INTO locations(project_id,computer_id,computer,folder,port) VALUES(?,?,?,?,?)')->execute([$pid,$cid,'',$folder,$portProvided&&$port!==''?(int)$port:null]);
+        $lid=(int)$db->lastInsertId();event($uid,$pid,'Percorso associato: '.$folder);
+        json(['ok'=>1,'id'=>$lid,'computer_id'=>$cid,'folder'=>$folder,'existed'=>false,'expose_paths'=>relayExposurePaths($db,$cid,$uid)]);
     }
     if($a==='relay-projects'||$a==='relay-state'||$a==='relay-computers'){
         if($a==='relay-projects'){$s=$db->prepare('SELECT p.*,(SELECT activity_at FROM project_activity WHERE project_id=p.id) activity_at,CASE WHEN p.user_id=? THEN "owner" ELSE pm.role END member_role FROM projects p LEFT JOIN project_members pm ON pm.project_id=p.id AND pm.user_id=? WHERE p.user_id=? OR pm.user_id=? ORDER BY p.updated_at DESC,p.id DESC');$s->execute([$uid,$uid,$uid,$uid]);$ps=$s->fetchAll(PDO::FETCH_ASSOC);foreach($ps as &$p){$q=$db->prepare('SELECT l.id,l.project_id,l.folder,l.port,c.id computer_id,c.name computer FROM locations l LEFT JOIN computers c ON c.id=l.computer_id WHERE l.project_id=?');$q->execute([$p['id']]);$p['locations']=$q->fetchAll(PDO::FETCH_ASSOC);$q=$db->prepare('SELECT id,project_id,label,url,favicon_url FROM project_links WHERE project_id=? ORDER BY id');$q->execute([$p['id']]);$p['links']=$q->fetchAll(PDO::FETCH_ASSOC);$q=$db->prepare('SELECT t.* FROM tasks t WHERE t.project_id=? ORDER BY t.id');$q->execute([$p['id']]);$p['tasks']=$q->fetchAll(PDO::FETCH_ASSOC);}json($ps);}
@@ -217,6 +253,8 @@ if($fullScan&&$currentPaths){$ph=implode(',',array_fill(0,count($currentPaths),'
         // Una eventuale location va validata prima di creare il progetto, per non
         // lasciare record parziali se il computer non appartiene all'utente.
         $folder=trim((string)($bp['folder']??''));$cid=(int)($bp['computer_id']??0);
+        if($folder!==''&&!$cid)$cid=(int)$tok['computer_id'];
+        if($folder!==''&&!validExposablePath($folder))json(['error'=>'Percorso non valido: usa un percorso assoluto senza caratteri di controllo']);
         if($folder!==''){$s=$db->prepare('SELECT id FROM computers WHERE id=? AND user_id=?');$s->execute([$cid,$uid]);if(!$s->fetchColumn())json(['error'=>'Computer non trovato']);}
         $port=trim((string)($bp['port']??''));if($port!==''&&(!ctype_digit($port)||(int)$port<1||(int)$port>65535))json(['error'=>'Porta non valida']);
         $s=$db->prepare('INSERT INTO projects(name,description,status,provider,repo_url,last_commit,commit_date,default_branch,user_id) VALUES(?,?,?,?,?,?,?,?,?)');$s->execute([...$fields,$uid]);$pid=(int)$db->lastInsertId();
